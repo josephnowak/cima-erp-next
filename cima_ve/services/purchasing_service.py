@@ -18,6 +18,9 @@ SHIPMENT_STATUSES = {
     "Cancelado",
 }
 
+VALID_CHARGE_TYPES = {"Flete", "Comisión interbancaria", "Aduana", "Seguro", "Otro"}
+VALID_ALLOCATION_BASES = {"volume", "value", "quantity"}
+
 
 def _number(value: object, label: str, *, allow_zero: bool = True) -> float:
     try:
@@ -125,8 +128,9 @@ def validate_shipment_input(payload: dict) -> dict:
         raise ValueError("Para pasar a En tránsito indica el tracking o explica por qué el transportista no lo proporciona.")
 
     allocation_basis = str(payload.get("allocation_basis") or "volume").strip().lower()
-    if allocation_basis not in {"volume", "value", "quantity"}:
+    if allocation_basis not in VALID_ALLOCATION_BASES:
         raise ValueError("La base de reparto debe ser volumen, valor de compra o cantidad.")
+    total_cbm = _number(payload.get("total_cbm", 0), "CBM total del flete")
     charges = payload.get("charges") or []
     if not isinstance(charges, list) or len(charges) > 100:
         raise ValueError("Los cargos del embarque no son válidos.")
@@ -135,14 +139,18 @@ def validate_shipment_input(payload: dict) -> dict:
         if not isinstance(charge, dict):
             raise ValueError(f"El cargo #{index} del embarque no es válido.")
         charge_type = str(charge.get("charge_type") or "Flete").strip()
-        if charge_type not in {"Flete", "Aduana", "Seguro", "Otro"}:
+        if charge_type not in VALID_CHARGE_TYPES:
             raise ValueError(f"El tipo del cargo #{index} no es válido.")
+        charge_basis = str(charge.get("allocation_basis") or "").strip().lower()
+        if charge_basis and charge_basis not in VALID_ALLOCATION_BASES:
+            raise ValueError(f"La base de reparto del cargo #{index} no es válida.")
         currency = str(charge.get("currency") or "").strip().upper()
         if len(currency) != 3 or not currency.isalpha():
             raise ValueError(f"La moneda del cargo #{index} debe ser un código de tres letras.")
         normalized_charges.append(
             {
                 "charge_type": charge_type,
+                "allocation_basis": charge_basis,
                 "description": str(charge.get("description") or "").strip(),
                 "amount": _number(charge.get("amount"), f"Monto del cargo #{index}"),
                 "currency": currency,
@@ -160,12 +168,14 @@ def validate_shipment_input(payload: dict) -> dict:
         if not purchase_order_item or not item_code:
             raise ValueError(f"Línea #{index}: falta la referencia de la orden o el producto.")
         qty = _number(row.get("qty"), f"Cantidad de {item_code}", allow_zero=False)
+        line_cbm = _number(row.get("cbm", 0), f"CBM de {item_code}")
         normalized_lines.append(
             {
                 "purchase_order": str(row.get("purchase_order") or "").strip(),
                 "purchase_order_item": purchase_order_item,
                 "item_code": item_code,
                 "qty": qty,
+                "cbm": round(line_cbm, 6),
                 "warehouse": str(row.get("warehouse") or "").strip(),
             }
         )
@@ -175,6 +185,7 @@ def validate_shipment_input(payload: dict) -> dict:
         "tracking_number": tracking_number,
         "tracking_unavailable_reason": tracking_unavailable_reason,
         "eta": eta,
+        "total_cbm": round(total_cbm, 6),
         "allocation_basis": allocation_basis,
         "charges": normalized_charges,
         "status": status,
@@ -250,8 +261,9 @@ def allocate_freight(
     receipt_quantities: dict[str, float] | None = None,
     precision: int = 2,
     base_currency: str = "",
+    total_cbm: float = 0.0,
 ) -> dict:
-    """Allocate freight to shipment lines while preserving every cent and pending share."""
+    """Allocate freight and bank/import charges to shipment lines while preserving every cent and pending share."""
     if not isinstance(lines, list) or not lines:
         raise ValueError("El embarque debe tener líneas para estimar el flete.")
     if not isinstance(charges, list):
@@ -278,12 +290,20 @@ def allocate_freight(
             line.get("unit_cost_base", line.get("base_rate", line.get("rate", 0))),
             f"Costo base de {item_code}",
         )
-        volume = _decimal(line.get("unit_volume", line.get("volume", 0)), f"Volumen de {item_code}")
-        volume_unit = str(line.get("volume_uom") or line.get("volume_unit") or "").strip()
-        if volume <= 0 or not volume_unit:
-            all_volumes_comparable = False
-        else:
+        explicit_cbm = _decimal(line.get("cbm", line.get("line_cbm", 0)), f"CBM de {item_code}")
+        if explicit_cbm > 0:
+            total_volume = explicit_cbm
+            volume = explicit_cbm / qty
+            volume_unit = "CBM"
             volume_units.add(volume_unit)
+        else:
+            volume = _decimal(line.get("unit_volume", line.get("volume", 0)), f"Volumen de {item_code}")
+            volume_unit = str(line.get("volume_uom") or line.get("volume_unit") or "").strip()
+            total_volume = qty * volume
+            if volume <= 0 or not volume_unit:
+                all_volumes_comparable = False
+            else:
+                volume_units.add(volume_unit)
         normalized_lines.append(
             {
                 "line_id": line_id,
@@ -291,6 +311,8 @@ def allocate_freight(
                 "qty": qty,
                 "unit_cost_base": unit_cost,
                 "unit_volume": volume,
+                "total_volume": total_volume,
+                "explicit_cbm": explicit_cbm,
                 "volume_uom": volume_unit,
                 "already_received_qty": _decimal(line.get("already_received_qty", 0), f"Cantidad recibida de {item_code}"),
             }
@@ -298,25 +320,35 @@ def allocate_freight(
 
     all_volumes_comparable = all_volumes_comparable and len(volume_units) == 1
     requested_basis = str(basis or "volume").strip().lower()
-    if requested_basis not in {"volume", "value", "quantity"}:
+    if requested_basis not in VALID_ALLOCATION_BASES:
         raise ValueError("La base de reparto debe ser volumen, valor de compra o cantidad.")
     warnings = []
     effective_basis = requested_basis
     if requested_basis == "volume" and not all_volumes_comparable:
         effective_basis = "value"
-        warnings.append("Faltan volúmenes comparables por producto; se usó el valor de compra como base de reparto.")
+        warnings.append("Faltan volúmenes comparables (CBM) por producto; se usó el valor de compra como base de reparto.")
 
-    if effective_basis == "volume":
-        weights = [line["qty"] * line["unit_volume"] for line in normalized_lines]
-    elif effective_basis == "value":
-        weights = [line["qty"] * line["unit_cost_base"] for line in normalized_lines]
-        if charges and any(weight <= 0 for weight in weights):
-            raise ValueError("No hay costos base comparables para repartir el flete por valor; elige reparto por cantidad.")
-    else:
-        weights = [line["qty"] for line in normalized_lines]
-    weight_total = sum(weights, Decimal(0))
-    if charges and weight_total <= 0:
-        raise ValueError("No existe una base válida para repartir el flete.")
+    vol_weights = [line["total_volume"] for line in normalized_lines]
+    val_weights = [line["qty"] * line["unit_cost_base"] for line in normalized_lines]
+    qty_weights = [line["qty"] for line in normalized_lines]
+
+    def _resolve_charge_weights(charge_basis: str) -> tuple[str, list[Decimal], Decimal]:
+        eff = charge_basis
+        if eff == "volume" and not all_volumes_comparable:
+            eff = "value"
+            warnings.append("Faltan volúmenes comparables (CBM) por producto; se usó el valor de compra como base de reparto.")
+        if eff == "volume":
+            ws = vol_weights
+        elif eff == "value":
+            ws = val_weights
+            if any(weight <= 0 for weight in ws):
+                raise ValueError("No hay costos base comparables para repartir el flete por valor; elige reparto por cantidad.")
+        else:
+            ws = qty_weights
+        wt = sum(ws, Decimal(0))
+        if wt <= 0:
+            raise ValueError("No existe una base válida para repartir el flete.")
+        return eff, ws, wt
 
     if len(charges) > 100:
         raise ValueError("Un embarque no puede tener más de 100 cargos.")
@@ -324,11 +356,23 @@ def allocate_freight(
     for index, charge in enumerate(charges, start=1):
         if not isinstance(charge, dict):
             raise ValueError(f"El cargo #{index} no es válido.")
+        charge_type = str(charge.get("charge_type") or "Flete").strip()
+        explicit_basis = str(charge.get("allocation_basis") or "").strip().lower()
+        if explicit_basis and explicit_basis not in VALID_ALLOCATION_BASES:
+            raise ValueError(f"La base de reparto del cargo #{index} no es válida.")
+        if explicit_basis:
+            c_req_basis = explicit_basis
+        elif charge_type == "Comisión interbancaria":
+            c_req_basis = "value"
+        else:
+            c_req_basis = requested_basis
         amount = _decimal(charge.get("amount"), f"Monto del cargo #{index}")
         exchange_rate = _decimal(charge.get("exchange_rate", 1), f"Tasa del cargo #{index}", allow_zero=False)
         normalized_charges.append(
             {
-                "description": str(charge.get("description") or charge.get("charge_type") or f"Cargo #{index}"),
+                "charge_type": charge_type,
+                "allocation_basis_requested": c_req_basis,
+                "description": str(charge.get("description") or charge_type or f"Cargo #{index}"),
                 "amount": amount,
                 "currency": str(charge.get("currency") or "").strip(),
                 "exchange_rate": exchange_rate,
@@ -341,6 +385,9 @@ def allocate_freight(
     cumulative_received_by_line = {line["line_id"]: Decimal(0) for line in normalized_lines}
     pending_by_line = {line["line_id"]: Decimal(0) for line in normalized_lines}
     line_freight: dict[str, Decimal] = {line["line_id"]: Decimal(0) for line in normalized_lines}
+    line_shipping: dict[str, Decimal] = {line["line_id"]: Decimal(0) for line in normalized_lines}
+    line_bank_fee: dict[str, Decimal] = {line["line_id"]: Decimal(0) for line in normalized_lines}
+    line_other: dict[str, Decimal] = {line["line_id"]: Decimal(0) for line in normalized_lines}
     line_receipt: dict[str, Decimal] = {line["line_id"]: Decimal(0) for line in normalized_lines}
     line_cumulative_received: dict[str, Decimal] = {line["line_id"]: Decimal(0) for line in normalized_lines}
     line_pending: dict[str, Decimal] = {line["line_id"]: Decimal(0) for line in normalized_lines}
@@ -356,6 +403,7 @@ def allocate_freight(
 
     for charge in normalized_charges:
         total = charge["base_amount"]
+        charge_basis_applied, weights, weight_total = _resolve_charge_weights(charge["allocation_basis_requested"])
         allocations = []
         allocated_so_far = Decimal(0)
         charge_allocated = Decimal(0)
@@ -380,6 +428,12 @@ def allocate_freight(
             receipt_share = cumulative_share - previous_share
             pending_share = allocation - cumulative_share
             line_freight[line_id] += allocation
+            if charge["charge_type"] == "Comisión interbancaria":
+                line_bank_fee[line_id] += allocation
+            elif charge["charge_type"] == "Flete":
+                line_shipping[line_id] += allocation
+            else:
+                line_other[line_id] += allocation
             line_receipt[line_id] += receipt_share
             line_cumulative_received[line_id] += cumulative_share
             line_pending[line_id] += pending_share
@@ -402,6 +456,7 @@ def allocate_freight(
         charge_results.append(
             {
                 **charge,
+                "allocation_basis_applied": charge_basis_applied,
                 "allocated_amount": float(charge_allocated),
                 "received_amount": float(charge_receipt),
                 "cumulative_received_amount": float(charge_cumulative_received),
@@ -411,11 +466,17 @@ def allocate_freight(
         )
 
     result_lines = []
+    sum_line_cbm = Decimal(0)
     for line in normalized_lines:
         line_id = line["line_id"]
         receipt_qty = receipt_quantities_by_line[line_id]
         cumulative_qty = line["already_received_qty"] + receipt_qty
         freight = line_freight[line_id]
+        shipping = line_shipping[line_id]
+        bank_fee = line_bank_fee[line_id]
+        other_ch = line_other[line_id]
+        line_cbm_val = line["total_volume"] if line["volume_uom"].upper() == "CBM" else line["explicit_cbm"]
+        sum_line_cbm += line_cbm_val
         if line["unit_cost_base"] <= 0:
             warnings.append(f"{line['item_code']} no tiene costo base confiable; se muestra solo la estimación de flete.")
         result_lines.append(
@@ -423,14 +484,21 @@ def allocate_freight(
                 "line_id": line_id,
                 "item_code": line["item_code"],
                 "qty": float(line["qty"]),
+                "line_cbm": float(line_cbm_val),
                 "received_qty": float(cumulative_qty),
                 "receipt_qty": float(receipt_qty),
                 "unit_cost_base": float(line["unit_cost_base"]),
                 "allocated_freight": float(freight),
+                "allocated_shipping": float(shipping),
+                "allocated_bank_fee": float(bank_fee),
+                "allocated_other_charges": float(other_ch),
                 "received_freight": float(line_receipt[line_id]),
                 "cumulative_received_freight": float(line_cumulative_received[line_id]),
                 "pending_freight": float(line_pending[line_id]),
                 "unit_freight": float(_money(freight / line["qty"], precision)),
+                "unit_shipping": float(_money(shipping / line["qty"], precision)),
+                "unit_bank_fee": float(_money(bank_fee / line["qty"], precision)),
+                "unit_other_charges": float(_money(other_ch / line["qty"], precision)),
                 "unit_landed_cost_estimate": (
                     float(_money(line["unit_cost_base"] + freight / line["qty"], precision))
                     if line["unit_cost_base"] > 0 else None
@@ -438,11 +506,23 @@ def allocate_freight(
             }
         )
 
+    total_shipping_dec = sum(line_shipping.values(), Decimal(0))
+    total_bank_fee_dec = sum(line_bank_fee.values(), Decimal(0))
+    total_other_dec = sum(line_other.values(), Decimal(0))
+    declared_cbm = _decimal(total_cbm or 0, "CBM total del flete")
+    effective_cbm = declared_cbm if declared_cbm > 0 else sum_line_cbm
+    cost_per_cbm = float(_money(total_shipping_dec / effective_cbm, precision)) if (effective_cbm > 0 and total_shipping_dec > 0) else None
+
     return {
         "basis_requested": requested_basis,
         "basis_applied": effective_basis,
         "currency": str(base_currency or ""),
+        "total_cbm": float(effective_cbm),
+        "cost_per_cbm": cost_per_cbm,
         "total_freight": float(sum((charge["base_amount"] for charge in normalized_charges), Decimal(0))),
+        "total_shipping": float(total_shipping_dec),
+        "total_bank_fee": float(total_bank_fee_dec),
+        "total_other_charges": float(total_other_dec),
         "received_freight": float(sum(receipt_by_line.values(), Decimal(0))),
         "cumulative_received_freight": float(sum(cumulative_received_by_line.values(), Decimal(0))),
         "pending_freight": float(sum(pending_by_line.values(), Decimal(0))),

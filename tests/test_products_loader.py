@@ -264,6 +264,34 @@ class ProductLoaderWiringAndPermissionTests(unittest.TestCase):
         finally:
             del sys.modules["frappe"]
 
+    def test_bootstrap_prioritizes_unidad_over_alphabetical_abampere(self) -> None:
+        from cima_ve.api import products as products_api
+
+        def fake_get_all(doctype, **kwargs):
+            if doctype == "Warehouse":
+                return [{"name": "WH - CEV", "warehouse_name": "Principal", "company": "CIMA"}]
+            if doctype == "Item Group":
+                return ["Products"]
+            if doctype == "UOM":
+                return ["Abampere", "Box", "Nos", "Unidad"]
+            if doctype == "Price List":
+                return ["Detal USD", "Mayor"]
+            return []
+
+        frappe = SimpleNamespace(
+            PermissionError=PermissionError,
+            session=SimpleNamespace(user="admin@cima.com"),
+            get_roles=lambda: ["System Manager"],
+            has_permission=lambda *a, **k: True,
+            only_for=lambda roles: None,
+            get_all=fake_get_all,
+            db=SimpleNamespace(get_single_value=lambda *a, **k: 0),
+        )
+        with patch.dict(sys.modules, {"frappe": frappe}):
+            data = products_api.get_product_loader_bootstrap()
+        self.assertEqual(data["default_uom"], "Unidad")
+        self.assertEqual(data["uoms"][0], "Unidad")
+
 
 if __name__ == "__main__":
     unittest.main()

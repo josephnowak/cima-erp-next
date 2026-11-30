@@ -313,33 +313,47 @@ class CimaProductLoader {
 
 					<div class="cima-cp-card" id="cp-shipment-form">
 						<div class="cima-cp-card-title"><span>Embarques independientes — Consolida órdenes o divide una orden</span></div>
-						<p class="small text-muted">Indica cantidades por línea. Una misma orden puede repartirse entre varios embarques y un embarque puede reunir varias órdenes.</p>
+						<p class="small text-muted">Indica cantidades y opcionalmente el volumen (CBM) de cada línea. Una misma orden puede repartirse entre varios embarques y un embarque puede reunir varias órdenes.</p>
 						<div class="table-responsive">
 							<table class="table table-bordered table-sm">
-								<thead><tr><th>Orden / Proveedor</th><th>Producto</th><th>Disponible para embarcar</th><th style="width:120px;">Cantidad a asignar</th><th>Almacén</th></tr></thead>
+								<thead><tr><th>Orden / Proveedor</th><th>Producto</th><th>Disponible para embarcar</th><th style="width:110px;">Cantidad a asignar</th><th style="width:165px;">CBM línea <span class="text-muted">(opcional)</span></th><th>Almacén</th></tr></thead>
 								<tbody id="cp-open-po-tbody"></tbody>
 							</table>
 						</div>
 						<div class="cima-cp-grid-3">
-							<div class="form-group"><label class="control-label">Transportista</label><input id="cp-shipment-carrier" class="form-control" /></div>
+							<div class="form-group"><label class="control-label">Empresa naviera / Transportista</label><input id="cp-shipment-carrier" class="form-control" placeholder="Ej. Maersk, MSC, Cargo King, DHL..." /></div>
 							<div class="form-group"><label class="control-label">Número de tracking</label><input id="cp-shipment-tracking" class="form-control" /></div>
 							<div class="form-group"><label class="control-label">Llegada estimada (ETA)</label><input id="cp-shipment-eta" type="date" class="form-control" /></div>
 						</div>
-						<div class="cima-cp-grid-2">
-							<div class="form-group"><label class="control-label">Motivo si el transportista no proporciona tracking</label><input id="cp-shipment-tracking-reason" class="form-control" placeholder="No se proporciona tracking para este envío" /></div>
+						<div class="cima-cp-grid-3">
+							<div class="form-group">
+								<label class="control-label">CBM total del flete</label>
+								<input id="cp-shipment-total-cbm" type="number" min="0" step="0.0001" class="form-control" value="0" />
+								<div class="small text-muted mt-1" id="cp-shipment-cbm-rate">Se suma de las líneas o escribe el CBM facturado por la naviera.</div>
+							</div>
+							<div class="form-group"><label class="control-label">Motivo si la naviera no proporciona tracking</label><input id="cp-shipment-tracking-reason" class="form-control" placeholder="No se proporciona tracking para este envío" /></div>
 							<div class="form-group"><label class="control-label">Estado inicial</label><select id="cp-shipment-status" class="form-control"><option>Borrador</option><option>En tránsito</option><option>Llegado a puerto</option><option>En aduana</option><option>En destino</option><option>Incidente</option></select></div>
 						</div>
 						<div class="cima-cp-grid-2">
-							<div class="form-group"><label class="control-label">Base para estimar el reparto</label><select id="cp-shipment-allocation-basis" class="form-control"><option value="volume">Volumen por SKU (si es comparable)</option><option value="value">Valor de compra</option><option value="quantity">Cantidad (alternativa explícita)</option></select></div>
-							<div class="form-group"><label class="control-label">Tipo de cargo</label><select id="cp-shipment-charge-type" class="form-control"><option>Flete</option><option>Aduana</option><option>Seguro</option><option>Otro</option></select></div>
+							<div class="form-group"><label class="control-label">Reparto del flete</label><select id="cp-shipment-allocation-basis" class="form-control"><option value="volume">Por Volumen (CBM — productos de distinto tamaño)</option><option value="value">Por Valor de compra (FOB)</option><option value="quantity">Por Cantidad (productos de tamaño similar)</option></select></div>
+							<div class="form-group"><label class="control-label">Tipo de cargo principal</label><select id="cp-shipment-charge-type" class="form-control"><option>Flete</option><option>Aduana</option><option>Seguro</option><option>Otro</option><option>Comisión interbancaria</option></select></div>
 						</div>
 						<div class="cima-cp-grid-3">
-							<div class="form-group"><label class="control-label">Descripción del cargo</label><input id="cp-shipment-charge-description" class="form-control" placeholder="Flete compartido del embarque" /></div>
-							<div class="form-group"><label class="control-label">Monto y moneda del cargo</label><div style="display:flex;gap:6px;"><input id="cp-shipment-charge-amount" type="number" min="0" step="0.01" class="form-control" value="0" /><select id="cp-shipment-charge-currency" class="form-control" style="max-width:100px;"></select></div></div>
+							<div class="form-group"><label class="control-label">Descripción del flete / cargo</label><input id="cp-shipment-charge-description" class="form-control" placeholder="Flete marítimo / aéreo del embarque" /></div>
+							<div class="form-group"><label class="control-label">Monto y moneda del flete</label><div style="display:flex;gap:6px;"><input id="cp-shipment-charge-amount" type="number" min="0" step="0.01" class="form-control" value="0" /><select id="cp-shipment-charge-currency" class="form-control" style="max-width:100px;"></select></div></div>
 							<div class="form-group"><label class="control-label">Tasa histórica a moneda compañía</label><input id="cp-shipment-charge-rate" type="number" min="0.000000001" step="0.000001" class="form-control" value="1" /></div>
 						</div>
+						<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;margin-bottom:12px;">
+							<div class="small" style="font-weight:600;margin-bottom:8px;">Comisión interbancaria global (opcional — prorrateada por valor de compra)</div>
+							<div class="cima-cp-grid-3">
+								<div class="form-group" style="margin-bottom:4px;"><label class="control-label">Monto y moneda de la comisión</label><div style="display:flex;gap:6px;"><input id="cp-shipment-bank-fee-amount" type="number" min="0" step="0.01" class="form-control" value="0" /><select id="cp-shipment-bank-fee-currency" class="form-control" style="max-width:100px;"></select></div></div>
+								<div class="form-group" style="margin-bottom:4px;"><label class="control-label">Tasa histórica comisión</label><input id="cp-shipment-bank-fee-rate" type="number" min="0.000000001" step="0.000001" class="form-control" value="1" /></div>
+								<div class="form-group" style="margin-bottom:4px;"><label class="control-label">Referencia / banco</label><input id="cp-shipment-bank-fee-description" class="form-control" placeholder="Ej. Transferencia SWIFT / Wire" /></div>
+							</div>
+							<div class="small text-muted">La comisión bancaria se reparte proporcionalmente al valor FOB de cada línea; el flete usa la base elegida arriba (CBM, Valor o Cantidad).</div>
+						</div>
 						<div class="form-group"><label class="control-label">Cuenta de gasto aprobada para valorar (opcional)</label><select id="cp-shipment-expense-account" class="form-control"><option value="">Selecciona solo si usarás un borrador de costo</option></select></div>
-						<p class="small text-muted">Sin dimensiones comparables, el cálculo propone valor de compra; el reparto por cantidad es una alternativa explícita. La tasa se conserva y no se recalcula con el cambio del día.</p>
+						<p class="small text-muted">Si eliges reparto por Volumen (CBM) y alguna línea no tiene CBM ni volumen en ficha, el cálculo propone valor de compra automáticamente. La tasa se conserva como dato histórico.</p>
 						<div class="form-group"><label class="control-label">Notas internas</label><textarea id="cp-shipment-notes" class="form-control" rows="2"></textarea></div>
 						<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
 							<div id="cp-shipment-summary" class="small text-muted">No hay líneas seleccionadas.</div>
@@ -351,7 +365,7 @@ class CimaProductLoader {
 						<div class="cima-cp-card-title"><span>Seguimiento manual de embarques</span><div style="display:flex;gap:8px;"><button type="button" class="btn btn-xs btn-default" id="cp-btn-download-transit-pdf">Descargar Productos en camino</button><button type="button" class="btn btn-xs btn-default" id="cp-btn-refresh-shipments">Actualizar</button></div></div>
 						<div class="table-responsive">
 							<table class="table table-bordered table-hover table-sm">
-								<thead><tr><th>Embarque</th><th>Transporte</th><th>Recepción en almacén</th><th>Transportista / tracking</th><th>ETA</th><th>Órdenes, productos y costo estimado</th><th>Acciones</th></tr></thead>
+								<thead><tr><th>Embarque</th><th>Transporte</th><th>Recepción en almacén</th><th>Naviera / tracking / CBM</th><th>ETA</th><th>Órdenes, productos y costo puesto estimado</th><th>Acciones</th></tr></thead>
 								<tbody id="cp-shipments-tbody"></tbody>
 							</table>
 						</div>
@@ -491,7 +505,20 @@ class CimaProductLoader {
 			this.renderPurchaseOrderItems();
 		});
 
-		root.on("input change", "[data-shipment-qty]", () => this.updateShipmentSummary());
+		root.on("input change", "[data-shipment-qty], [data-shipment-cbm]", () => this.updateShipmentSummary());
+		root.on("input change", "#cp-shipment-total-cbm", (e) => {
+			const val = Number($(e.currentTarget).val() || 0);
+			e.currentTarget.dataset.manual = val > 0 ? "1" : "";
+			this.updateShipmentSummary();
+		});
+		root.on("input change", "#cp-shipment-charge-amount, #cp-shipment-charge-rate", () => this.updateShipmentSummary());
+		root.on("click", "[data-calc-cbm]", (e) => {
+			const idx = $(e.currentTarget).attr("data-calc-cbm");
+			const targetInput = root.find(`[data-shipment-cbm="${idx}"]`);
+			this.openCbmCalculatorDialog((cbm) => {
+				targetInput.val(cbm).trigger("input");
+			});
+		});
 		root.on("click", "#cp-btn-submit-purchase", () => this.submitPurchaseOrder());
 		root.on("click", "#cp-btn-create-shipment", () => this.submitShipment());
 		root.on("click", "#cp-btn-new-supplier", () => this.openSupplierDialog());
@@ -526,6 +553,11 @@ class CimaProductLoader {
 		root.on("change", "#cp-shipment-charge-currency", () => {
 			const currency = root.find("#cp-shipment-charge-currency").val();
 			root.find("#cp-shipment-charge-rate").val(currency === this.state.purchase.companyCurrency ? "1" : "");
+			this.updateShipmentSummary();
+		});
+		root.on("change", "#cp-shipment-bank-fee-currency", () => {
+			const currency = root.find("#cp-shipment-bank-fee-currency").val();
+			root.find("#cp-shipment-bank-fee-rate").val(currency === this.state.purchase.companyCurrency ? "1" : "");
 		});
 
 		let catTimer = null;
@@ -645,8 +677,10 @@ class CimaProductLoader {
 				const currenciesHtml = purchase.currencies.map((currency) => `<option value="${frappe.utils.escape_html(currency)}">${frappe.utils.escape_html(currency)}</option>`).join("");
 				const accountsHtml = purchase.expenseAccounts.map((account) => `<option value="${frappe.utils.escape_html(account.name)}">${frappe.utils.escape_html(account.account_name || account.name)}</option>`).join("");
 				this.wrapper.find("#cp-shipment-charge-currency").html(currenciesHtml).val(purchase.companyCurrency || "USD");
+				this.wrapper.find("#cp-shipment-bank-fee-currency").html(currenciesHtml).val(purchase.companyCurrency || "USD");
 				this.wrapper.find("#cp-shipment-expense-account").html(`<option value="">Sin imputación contable todavía</option>${accountsHtml}`);
 				this.wrapper.find("#cp-shipment-charge-rate").val(this.wrapper.find("#cp-shipment-charge-currency").val() === purchase.companyCurrency ? "1" : "");
+				this.wrapper.find("#cp-shipment-bank-fee-rate").val(this.wrapper.find("#cp-shipment-bank-fee-currency").val() === purchase.companyCurrency ? "1" : "");
 				this.wrapper.find("#cp-btn-new-supplier").toggle(purchase.canCreateSupplier);
 				this.wrapper.find("#cp-order-form").toggle(purchase.canCreatePurchaseOrder);
 				this.wrapper.find("#cp-shipment-form").toggle(purchase.canCreateShipment && purchase.canReadShipments);
@@ -786,7 +820,7 @@ class CimaProductLoader {
 		const rows = this.state.purchase.openItems || [];
 		const tbody = this.wrapper.find("#cp-open-po-tbody");
 		if (!rows.length) {
-			tbody.html('<tr><td colspan="5" class="text-center text-muted p-3">No hay líneas de compra pendientes para asignar.</td></tr>');
+			tbody.html('<tr><td colspan="6" class="text-center text-muted p-3">No hay líneas de compra pendientes para asignar.</td></tr>');
 			this.updateShipmentSummary();
 			return;
 		}
@@ -796,14 +830,73 @@ class CimaProductLoader {
 				<td><strong>${frappe.utils.escape_html(row.item_name || row.item_code)}</strong><div class="small text-muted">${frappe.utils.escape_html(row.item_code)}</div></td>
 				<td>${Number(row.qty_available || 0).toLocaleString("es-VE")}</td>
 				<td><input type="number" min="0" max="${Number(row.qty_available || 0)}" step="0.0001" class="form-control input-sm" data-shipment-qty="${idx}" value="0" /></td>
+				<td>
+					<div style="display:flex;gap:4px;align-items:center;">
+						<input type="number" min="0" step="0.0001" class="form-control input-sm" data-shipment-cbm="${idx}" value="0" placeholder="0.0000" />
+						<button type="button" class="btn btn-xs btn-default" title="Calcular CBM desde medidas en cm (L × A × H)" data-calc-cbm="${idx}">cm</button>
+					</div>
+				</td>
 				<td>${frappe.utils.escape_html(row.warehouse || "")}</td>
 			</tr>`).join(""));
 		this.updateShipmentSummary();
 	}
 
+	openCbmCalculatorDialog(onApply) {
+		const dialog = new frappe.ui.Dialog({
+			title: "Calcular CBM desde medidas en cm",
+			fields: [
+				{ label: "Largo (cm)", fieldname: "length", fieldtype: "Float", reqd: 1 },
+				{ label: "Ancho (cm)", fieldname: "width", fieldtype: "Float", reqd: 1 },
+				{ label: "Alto (cm)", fieldname: "height", fieldtype: "Float", reqd: 1 },
+				{ label: "Cantidad de cajas / bultos", fieldname: "boxes", fieldtype: "Int", default: 1, reqd: 1 },
+			],
+			primary_action_label: "Aplicar CBM",
+			primary_action: (values) => {
+				const l = Number(values.length || 0);
+				const w = Number(values.width || 0);
+				const h = Number(values.height || 0);
+				const boxes = Number(values.boxes || 0);
+				if (l <= 0 || w <= 0 || h <= 0 || boxes <= 0) {
+					return frappe.msgprint("Ingresa medidas y cantidad de cajas mayores a 0.");
+				}
+				const cbm = Number(((l * w * h * boxes) / 1000000).toFixed(6));
+				dialog.hide();
+				if (typeof onApply === "function") onApply(cbm);
+			},
+		});
+		dialog.show();
+	}
+
 	updateShipmentSummary() {
-		const selected = this.wrapper.find("[data-shipment-qty]").toArray().reduce((count, input) => count + (Number(input.value || 0) > 0 ? 1 : 0), 0);
-		this.wrapper.find("#cp-shipment-summary").text(selected ? `${selected} línea(s) seleccionada(s) para el embarque.` : "No hay líneas seleccionadas.");
+		let selected = 0;
+		let sumLineCbm = 0;
+		this.wrapper.find("[data-shipment-qty]").each((_, input) => {
+			const qty = Number(input.value || 0);
+			if (qty <= 0) return;
+			selected += 1;
+			const idx = input.dataset.shipmentQty;
+			const cbmVal = Number(this.wrapper.find(`[data-shipment-cbm="${idx}"]`).val() || 0);
+			if (cbmVal > 0) sumLineCbm += cbmVal;
+		});
+		const totalCbmEl = this.wrapper.find("#cp-shipment-total-cbm")[0];
+		if (totalCbmEl && !totalCbmEl.dataset.manual) {
+			totalCbmEl.value = sumLineCbm > 0 ? Number(sumLineCbm.toFixed(6)) : 0;
+		}
+		const totalCbm = Number(this.wrapper.find("#cp-shipment-total-cbm").val() || 0);
+		const effectiveCbm = totalCbm > 0 ? totalCbm : sumLineCbm;
+		const freightAmount = Number(this.wrapper.find("#cp-shipment-charge-amount").val() || 0);
+		const freightRate = Number(this.wrapper.find("#cp-shipment-charge-rate").val() || 0);
+		const freightBase = freightAmount > 0 && freightRate > 0 ? freightAmount * freightRate : 0;
+		const currency = this.state.purchase.companyCurrency || "USD";
+		if (effectiveCbm > 0 && freightBase > 0) {
+			this.wrapper.find("#cp-shipment-cbm-rate").text(`Tarifa estimada: ${(freightBase / effectiveCbm).toFixed(2)} ${currency}/CBM (${effectiveCbm.toFixed(4)} CBM total)`);
+		} else if (effectiveCbm > 0) {
+			this.wrapper.find("#cp-shipment-cbm-rate").text(`Volumen registrado: ${effectiveCbm.toFixed(4)} CBM.`);
+		} else {
+			this.wrapper.find("#cp-shipment-cbm-rate").text("Se suma de las líneas o escribe el CBM facturado por la naviera.");
+		}
+		const cbmSuffix = effectiveCbm > 0 ? ` · ${effectiveCbm.toFixed(4)} CBM` : "";
+		this.wrapper.find("#cp-shipment-summary").text(selected ? `${selected} línea(s) seleccionada(s) para el embarque${cbmSuffix}.` : "No hay líneas seleccionadas.");
 	}
 
 	submitShipment() {
@@ -811,28 +904,55 @@ class CimaProductLoader {
 		this.wrapper.find("[data-shipment-qty]").each((_, input) => {
 			const qty = Number(input.value || 0);
 			if (qty <= 0) return;
-			const row = this.state.purchase.openItems[Number(input.dataset.shipmentQty)];
+			const idx = Number(input.dataset.shipmentQty);
+			const row = this.state.purchase.openItems[idx];
+			const lineCbm = Number(this.wrapper.find(`[data-shipment-cbm="${idx}"]`).val() || 0);
 			if (row) lines.push({
 				purchase_order: row.purchase_order,
 				purchase_order_item: row.purchase_order_item,
 				item_code: row.item_code,
 				qty,
+				cbm: lineCbm > 0 ? lineCbm : 0,
 				warehouse: row.warehouse,
 			});
 		});
 		if (!lines.length) return frappe.msgprint("Selecciona cantidades para al menos una línea.");
+		const selectedBasis = this.wrapper.find("#cp-shipment-allocation-basis").val() || "volume";
+		const expenseAccount = this.wrapper.find("#cp-shipment-expense-account").val() || "";
+		const charges = [];
 		const freightAmount = Number(this.wrapper.find("#cp-shipment-charge-amount").val() || 0);
-		const charges = freightAmount > 0 ? [{
-			charge_type: this.wrapper.find("#cp-shipment-charge-type").val() || "Flete",
-			description: this.wrapper.find("#cp-shipment-charge-description").val() || "",
-			amount: freightAmount,
-			currency: this.wrapper.find("#cp-shipment-charge-currency").val() || "",
-			exchange_rate: Number(this.wrapper.find("#cp-shipment-charge-rate").val() || 0),
-			expense_account: this.wrapper.find("#cp-shipment-expense-account").val() || "",
-		}] : [];
-		if (freightAmount > 0 && (!charges[0].currency || charges[0].exchange_rate <= 0)) {
-			return frappe.msgprint("Para estimar el flete selecciona una moneda y registra su tasa histórica a la moneda de la empresa.");
+		if (freightAmount > 0) {
+			const freightCharge = {
+				charge_type: this.wrapper.find("#cp-shipment-charge-type").val() || "Flete",
+				description: this.wrapper.find("#cp-shipment-charge-description").val() || "",
+				amount: freightAmount,
+				currency: this.wrapper.find("#cp-shipment-charge-currency").val() || "",
+				exchange_rate: Number(this.wrapper.find("#cp-shipment-charge-rate").val() || 0),
+				allocation_basis: selectedBasis,
+				expense_account: expenseAccount,
+			};
+			if (!freightCharge.currency || freightCharge.exchange_rate <= 0) {
+				return frappe.msgprint("Para estimar el flete selecciona una moneda y registra su tasa histórica a la moneda de la empresa.");
+			}
+			charges.push(freightCharge);
 		}
+		const bankFeeAmount = Number(this.wrapper.find("#cp-shipment-bank-fee-amount").val() || 0);
+		if (bankFeeAmount > 0) {
+			const bankCharge = {
+				charge_type: "Comisión interbancaria",
+				description: this.wrapper.find("#cp-shipment-bank-fee-description").val() || "Comisión interbancaria global",
+				amount: bankFeeAmount,
+				currency: this.wrapper.find("#cp-shipment-bank-fee-currency").val() || "",
+				exchange_rate: Number(this.wrapper.find("#cp-shipment-bank-fee-rate").val() || 0),
+				allocation_basis: "value",
+				expense_account: expenseAccount,
+			};
+			if (!bankCharge.currency || bankCharge.exchange_rate <= 0) {
+				return frappe.msgprint("Para la comisión interbancaria selecciona una moneda y registra su tasa histórica a la moneda de la empresa.");
+			}
+			charges.push(bankCharge);
+		}
+		const totalCbm = Number(this.wrapper.find("#cp-shipment-total-cbm").val() || 0);
 		const payload = {
 			lines,
 			carrier: this.wrapper.find("#cp-shipment-carrier").val() || "",
@@ -840,7 +960,8 @@ class CimaProductLoader {
 			tracking_unavailable_reason: this.wrapper.find("#cp-shipment-tracking-reason").val() || "",
 			eta: this.wrapper.find("#cp-shipment-eta").val() || "",
 			status: this.wrapper.find("#cp-shipment-status").val() || "Borrador",
-			allocation_basis: this.wrapper.find("#cp-shipment-allocation-basis").val() || "volume",
+			allocation_basis: selectedBasis,
+			total_cbm: totalCbm > 0 ? totalCbm : 0,
 			charges,
 			notes: this.wrapper.find("#cp-shipment-notes").val() || "",
 		};
@@ -852,8 +973,10 @@ class CimaProductLoader {
 			callback: (r) => {
 				if (!r.message?.ok) return;
 				this.wrapper.find("#cp-alert-area").html(`<div class="alert alert-success">Embarque <strong>${frappe.utils.escape_html(r.message.shipment)}</strong> registrado. El stock disponible no cambió.</div>`);
-				this.wrapper.find("#cp-shipment-carrier, #cp-shipment-tracking, #cp-shipment-tracking-reason, #cp-shipment-eta, #cp-shipment-notes, #cp-shipment-charge-description").val("");
-				this.wrapper.find("#cp-shipment-charge-amount").val("0");
+				this.wrapper.find("#cp-shipment-carrier, #cp-shipment-tracking, #cp-shipment-tracking-reason, #cp-shipment-eta, #cp-shipment-notes, #cp-shipment-charge-description, #cp-shipment-bank-fee-description").val("");
+				this.wrapper.find("#cp-shipment-charge-amount, #cp-shipment-bank-fee-amount, #cp-shipment-total-cbm").val("0");
+				const totalCbmInput = this.wrapper.find("#cp-shipment-total-cbm")[0];
+				if (totalCbmInput) totalCbmInput.dataset.manual = "";
 				this.wrapper.find("#cp-shipment-status").val("Borrador");
 				this.wrapper.find("#cp-shipment-allocation-basis").val("volume");
 				this.refreshOpenPurchaseOrderItems();
@@ -883,18 +1006,35 @@ class CimaProductLoader {
 		}
 		tbody.html(rows.map((row) => {
 			const estimate = row.cost_estimate || {};
+			const cur = frappe.utils.escape_html(estimate.currency || "");
 			const estimateLines = new Map((estimate.lines || []).map((line) => [line.line_id, line]));
 			const items = (row.items || []).map((item) => {
 				const cost = estimateLines.get(item.name);
-				const costText = cost?.unit_landed_cost_estimate !== null && cost?.unit_landed_cost_estimate !== undefined
-					? ` · Costo puesto est.: ${Number(cost.unit_landed_cost_estimate).toFixed(2)} ${frappe.utils.escape_html(estimate.currency || "")}/u`
-					: cost?.unit_freight ? ` · Flete est.: ${Number(cost.unit_freight).toFixed(2)} ${frappe.utils.escape_html(estimate.currency || "")}/u` : "";
-				return `${frappe.utils.escape_html(item.purchase_order)} · ${frappe.utils.escape_html(item.item_code)} × ${Number(item.qty || 0)}; recibido ${Number(item.received_qty || 0)}, pendiente ${Number(item.qty_pending || 0)}${costText}`;
-			}).join("<br>");
+				const lineCbm = Number(item.cbm || cost?.line_cbm || 0);
+				const cbmBadge = lineCbm > 0 ? ` · ${lineCbm.toFixed(4)} CBM` : "";
+				let breakdown = "";
+				if (cost?.unit_landed_cost_estimate !== null && cost?.unit_landed_cost_estimate !== undefined) {
+					const parts = [];
+					if (Number(cost.unit_cost_base || 0) > 0) parts.push(`Prov. ${Number(cost.unit_cost_base).toFixed(2)}`);
+					if (Number(cost.unit_bank_fee || 0) > 0) parts.push(`Comisión ${Number(cost.unit_bank_fee).toFixed(2)}`);
+					if (Number(cost.unit_shipping || 0) > 0) parts.push(`Flete ${Number(cost.unit_shipping).toFixed(2)}`);
+					if (Number(cost.unit_other_charges || 0) > 0) parts.push(`Otros ${Number(cost.unit_other_charges).toFixed(2)}`);
+					const formula = parts.length > 1 ? `${parts.join(" + ")} = ` : "";
+					breakdown = `<div class="text-muted" style="margin-left:8px;">${formula}<strong>Costo puesto: ${Number(cost.unit_landed_cost_estimate).toFixed(2)} ${cur}/u</strong></div>`;
+				} else if (Number(cost?.unit_freight || 0) > 0) {
+					breakdown = `<div class="text-muted" style="margin-left:8px;">Cargos est.: ${Number(cost.unit_freight).toFixed(2)} ${cur}/u</div>`;
+				}
+				return `<div>${frappe.utils.escape_html(item.purchase_order)} · ${frappe.utils.escape_html(item.item_code)} × ${Number(item.qty || 0)}${cbmBadge}; recibido ${Number(item.received_qty || 0)}, pendiente ${Number(item.qty_pending || 0)}${breakdown}</div>`;
+			}).join("");
+			const totalCbm = Number(row.total_cbm || estimate.total_cbm || 0);
+			const costPerCbm = Number(estimate.cost_per_cbm || 0);
+			const cbmSummary = totalCbm > 0
+				? `<div class="small text-muted">CBM: <strong>${totalCbm.toFixed(4)}</strong>${costPerCbm > 0 ? ` · ${costPerCbm.toFixed(2)} ${cur}/CBM` : ""}</div>`
+				: "";
 			const tracking = row.tracking_number ? frappe.utils.escape_html(row.tracking_number) : frappe.utils.escape_html(row.tracking_unavailable_reason || "Sin tracking indicado");
 			const warnings = (estimate.warnings || []).map((warning) => frappe.utils.escape_html(warning)).join("<br>");
 			const hasPending = (row.items || []).some((item) => Number(item.qty_pending || 0) > 0);
-			const costButton = this.state.purchase.canWriteShipments ? `<button type="button" class="btn btn-xs btn-default" data-cost-shipment="${frappe.utils.escape_html(row.name)}">Flete/costo</button>` : "";
+			const costButton = this.state.purchase.canWriteShipments ? `<button type="button" class="btn btn-xs btn-default" data-cost-shipment="${frappe.utils.escape_html(row.name)}">Flete/comisión</button>` : "";
 			const receiveButton = this.state.purchase.canReceiveShipments && hasPending ? `<button type="button" class="btn btn-xs btn-success" data-receive-shipment="${frappe.utils.escape_html(row.name)}">Recibir</button>` : "";
 			const hasReceived = (row.items || []).some((item) => Number(item.received_qty || 0) > 0);
 			const lcvButton = this.state.purchase.canCreateLandedCostVoucher && hasReceived
@@ -905,7 +1045,7 @@ class CimaProductLoader {
 				<td><strong>${frappe.utils.escape_html(row.name)}</strong></td>
 				<td>${frappe.utils.escape_html(row.status || "")}</td>
 				<td>${frappe.utils.escape_html(row.receipt_status || "Pendiente")}</td>
-				<td>${frappe.utils.escape_html(row.carrier || "—")}<div class="small text-muted">${tracking}</div></td>
+				<td>${frappe.utils.escape_html(row.carrier || "—")}<div class="small text-muted">${tracking}</div>${cbmSummary}</td>
 				<td>${frappe.utils.escape_html(row.eta || "—")}</td>
 				<td class="small">${items || "—"}${warnings ? `<div class="text-warning mt-1">${warnings}</div>` : ""}</td>
 				<td><div style="display:flex;flex-wrap:wrap;gap:4px;">${updateButton}${costButton}${receiveButton}${lcvButton}</div></td>
@@ -919,7 +1059,19 @@ class CimaProductLoader {
 		const currencyOptions = currencies.map((currency) => `<option value="${frappe.utils.escape_html(currency)}">${frappe.utils.escape_html(currency)}</option>`).join("");
 		const accountOptions = accounts.map((account) => `<option value="${frappe.utils.escape_html(account.name)}">${frappe.utils.escape_html(account.account_name || account.name)}</option>`).join("");
 		const renderChargeRow = (charge = {}) => `<tr data-cost-charge-row>
-			<td><select class="form-control input-sm" data-cost-charge="charge_type"><option ${charge.charge_type === "Flete" ? "selected" : ""}>Flete</option><option ${charge.charge_type === "Aduana" ? "selected" : ""}>Aduana</option><option ${charge.charge_type === "Seguro" ? "selected" : ""}>Seguro</option><option ${charge.charge_type === "Otro" ? "selected" : ""}>Otro</option></select></td>
+			<td><select class="form-control input-sm" data-cost-charge="charge_type">
+				<option ${charge.charge_type === "Flete" ? "selected" : ""}>Flete</option>
+				<option ${charge.charge_type === "Comisión interbancaria" ? "selected" : ""}>Comisión interbancaria</option>
+				<option ${charge.charge_type === "Aduana" ? "selected" : ""}>Aduana</option>
+				<option ${charge.charge_type === "Seguro" ? "selected" : ""}>Seguro</option>
+				<option ${charge.charge_type === "Otro" ? "selected" : ""}>Otro</option>
+			</select></td>
+			<td><select class="form-control input-sm" data-cost-charge="allocation_basis">
+				<option value="" ${!charge.allocation_basis ? "selected" : ""}>Automático</option>
+				<option value="volume" ${charge.allocation_basis === "volume" ? "selected" : ""}>Volumen (CBM)</option>
+				<option value="value" ${charge.allocation_basis === "value" ? "selected" : ""}>Valor compra</option>
+				<option value="quantity" ${charge.allocation_basis === "quantity" ? "selected" : ""}>Cantidad</option>
+			</select></td>
 			<td><input class="form-control input-sm" data-cost-charge="description" value="${frappe.utils.escape_html(charge.description || "")}" /></td>
 			<td><input type="number" min="0" step="0.01" class="form-control input-sm" data-cost-charge="amount" value="${Number(charge.amount || 0)}" /></td>
 			<td><select class="form-control input-sm" data-cost-charge="currency">${currencyOptions}</select></td>
@@ -929,18 +1081,36 @@ class CimaProductLoader {
 		</tr>`;
 		const basis = shipment.allocation_basis || "volume";
 		const basisOptions = [
-			["volume", "Volumen comparable por SKU"],
-			["value", "Valor de compra"],
-			["quantity", "Cantidad"],
+			["volume", "Por Volumen (CBM — productos de distinto tamaño)"],
+			["value", "Por Valor de compra (FOB)"],
+			["quantity", "Por Cantidad (tamaño similar)"],
 		].map(([value, label]) => `<option value="${value}" ${basis === value ? "selected" : ""}>${label}</option>`).join("");
-		const html = `<div class="form-group"><label>Base de reparto estimada</label><select class="form-control" id="cp-cost-basis">${basisOptions}</select></div>
-			<p class="small text-muted">La tasa se registra explícitamente y se conserva como dato histórico. Un Landed Cost Voucher solo se propondrá en borrador con cuenta de gasto aprobada.</p>
-			<div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr><th>Tipo</th><th>Descripción</th><th>Monto</th><th>Moneda</th><th>Tasa a moneda compañía</th><th>Cuenta de gasto</th><th></th></tr></thead><tbody id="cp-cost-charge-tbody"></tbody></table></div>
-			<button type="button" class="btn btn-xs btn-default" id="cp-add-cost-charge">Agregar cargo</button>`;
+		const lineCbmRows = (shipment.items || []).map((line) => `<tr>
+			<td>${frappe.utils.escape_html(line.purchase_order)} · <strong>${frappe.utils.escape_html(line.item_code)}</strong> × ${Number(line.qty || 0)}</td>
+			<td style="width:175px;">
+				<div style="display:flex;gap:4px;align-items:center;">
+					<input type="number" min="0" step="0.0001" class="form-control input-sm" data-cost-line-cbm="${frappe.utils.escape_html(line.name)}" value="${Number(line.cbm || 0)}" />
+					<button type="button" class="btn btn-xs btn-default" title="Calcular CBM desde cm" data-dialog-calc-cbm="${frappe.utils.escape_html(line.name)}">cm</button>
+				</div>
+			</td>
+		</tr>`).join("");
+		const html = `
+			<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+				<div class="form-group"><label>Base por defecto del flete</label><select class="form-control" id="cp-cost-basis">${basisOptions}</select></div>
+				<div class="form-group"><label>CBM total del flete</label><input type="number" min="0" step="0.0001" class="form-control" id="cp-cost-total-cbm" value="${Number(shipment.total_cbm || 0)}" /></div>
+			</div>
+			${lineCbmRows ? `<div class="table-responsive mb-2"><table class="table table-bordered table-sm"><thead><tr><th>Línea del embarque</th><th>CBM de la línea</th></tr></thead><tbody>${lineCbmRows}</tbody></table></div>` : ""}
+			<p class="small text-muted">En modo <strong>Automático</strong>, <em>Comisión interbancaria</em> se reparte por Valor de compra y el resto de cargos usa la base del flete. La tasa histórica se conserva intacta.</p>
+			<div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr><th>Tipo</th><th>Reparto</th><th>Descripción</th><th>Monto</th><th>Moneda</th><th>Tasa</th><th>Cuenta de gasto</th><th></th></tr></thead><tbody id="cp-cost-charge-tbody"></tbody></table></div>
+			<div style="display:flex;gap:6px;">
+				<button type="button" class="btn btn-xs btn-default" id="cp-add-cost-charge">+ Agregar flete / cargo</button>
+				<button type="button" class="btn btn-xs btn-default" id="cp-add-bank-fee-charge">+ Agregar comisión interbancaria</button>
+			</div>`;
 		const dialog = new frappe.ui.Dialog({
-			title: `Costo estimado · ${shipment.name}`,
+			title: `Flete, CBM y comisión · ${shipment.name}`,
+			size: "extra-large",
 			fields: [{ fieldtype: "HTML", fieldname: "cost_editor", options: html }],
-			primary_action_label: "Guardar costo estimado",
+			primary_action_label: "Guardar costos y CBM",
 			primary_action: () => {
 				const charges = [];
 				dialog.$wrapper.find("[data-cost-charge-row]").each((_, tr) => {
@@ -954,14 +1124,25 @@ class CimaProductLoader {
 				if (charges.some((charge) => !charge.currency || charge.exchange_rate <= 0)) {
 					return frappe.msgprint("Cada cargo debe tener moneda y tasa histórica mayor a cero.");
 				}
+				const lineCbms = {};
+				dialog.$wrapper.find("[data-cost-line-cbm]").each((_, input) => {
+					lineCbms[$(input).attr("data-cost-line-cbm")] = Number($(input).val() || 0);
+				});
+				const totalCbm = Number(dialog.$wrapper.find("#cp-cost-total-cbm").val() || 0);
 				frappe.call({
 					method: "cima_ve.api.purchasing.update_shipment_costs",
-					args: { shipment: shipment.name, charges: JSON.stringify(charges), allocation_basis: dialog.$wrapper.find("#cp-cost-basis").val() },
+					args: {
+						shipment: shipment.name,
+						charges: JSON.stringify(charges),
+						allocation_basis: dialog.$wrapper.find("#cp-cost-basis").val(),
+						total_cbm: totalCbm,
+						line_cbms: JSON.stringify(lineCbms),
+					},
 					freeze: true,
 					callback: (r) => {
 						if (!r.message?.ok) return;
 						dialog.hide();
-						this.wrapper.find("#cp-alert-area").html('<div class="alert alert-success">Costo estimado guardado; no se ha contabilizado una valoración.</div>');
+						this.wrapper.find("#cp-alert-area").html('<div class="alert alert-success">Costos y CBM actualizados; el costo puesto estimado fue recalculado.</div>');
 						this.refreshShipments();
 					},
 				});
@@ -980,8 +1161,19 @@ class CimaProductLoader {
 			row.find('[data-cost-charge="exchange_rate"]').val(exchangeRate);
 		};
 		(existingCharges.length ? existingCharges : [{ charge_type: "Flete", currency: this.state.purchase.companyCurrency }]).forEach(appendCharge);
-		dialog.$wrapper.on("click", "#cp-add-cost-charge", () => appendCharge({ currency: this.state.purchase.companyCurrency }));
+		dialog.$wrapper.on("click", "#cp-add-cost-charge", () => appendCharge({ charge_type: "Flete", currency: this.state.purchase.companyCurrency }));
+		dialog.$wrapper.on("click", "#cp-add-bank-fee-charge", () => appendCharge({ charge_type: "Comisión interbancaria", allocation_basis: "value", description: "Comisión interbancaria global", currency: this.state.purchase.companyCurrency }));
 		dialog.$wrapper.on("click", "[data-remove-cost-charge]", (e) => $(e.currentTarget).closest("tr").remove());
+		dialog.$wrapper.on("click", "[data-dialog-calc-cbm]", (e) => {
+			const lineId = $(e.currentTarget).attr("data-dialog-calc-cbm");
+			const input = dialog.$wrapper.find(`[data-cost-line-cbm="${lineId}"]`);
+			this.openCbmCalculatorDialog((cbm) => {
+				input.val(cbm);
+				let sum = 0;
+				dialog.$wrapper.find("[data-cost-line-cbm]").each((_, el) => { sum += Number($(el).val() || 0); });
+				if (sum > 0) dialog.$wrapper.find("#cp-cost-total-cbm").val(Number(sum.toFixed(6)));
+			});
+		});
 	}
 
 	openShipmentReceiptDialog(shipment) {
@@ -1117,7 +1309,8 @@ class CimaProductLoader {
 			title: `Actualizar ${shipment.name}`,
 			fields: [
 				{ label: "Estado", fieldname: "status", fieldtype: "Select", options: "Borrador\nEn tránsito\nLlegado a puerto\nEn aduana\nEn destino\nIncidente", default: shipment.status, reqd: 1 },
-				{ label: "Transportista", fieldname: "carrier", fieldtype: "Data", default: shipment.carrier || "" },
+				{ label: "Empresa naviera / Transportista", fieldname: "carrier", fieldtype: "Data", default: shipment.carrier || "" },
+				{ label: "CBM total del flete", fieldname: "total_cbm", fieldtype: "Float", default: Number(shipment.total_cbm || 0) },
 				{ label: "Número de tracking", fieldname: "tracking_number", fieldtype: "Data", default: shipment.tracking_number || "" },
 				{ label: "Motivo si no hay tracking", fieldname: "tracking_unavailable_reason", fieldtype: "Data", default: shipment.tracking_unavailable_reason || "" },
 				{ label: "Llegada estimada (ETA)", fieldname: "eta", fieldtype: "Date", default: shipment.eta || "" },

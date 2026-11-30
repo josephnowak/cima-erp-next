@@ -506,6 +506,75 @@ class PurchasingServiceTests(unittest.TestCase):
         voucher.insert.assert_called_once_with()
         voucher.submit.assert_not_called()
 
+    def test_allocate_freight_supports_mixed_cbm_shipping_and_value_bank_fee(self) -> None:
+        result = allocate_freight(
+            [
+                {"line_id": "L1", "item_code": "CABLE-USBC", "qty": 100, "unit_cost_base": 5, "cbm": 0.10},
+                {"line_id": "L2", "item_code": "CORNETA-PRO", "qty": 10, "unit_cost_base": 100, "cbm": 0.50},
+            ],
+            [
+                {"charge_type": "Flete", "description": "Flete marítimo", "amount": 600, "currency": "USD", "exchange_rate": 1},
+                {"charge_type": "Comisión interbancaria", "description": "SWIFT", "amount": 150, "currency": "USD", "exchange_rate": 1},
+            ],
+            basis="volume",
+            base_currency="USD",
+            total_cbm=0.60,
+        )
+        self.assertEqual(result["basis_applied"], "volume")
+        self.assertEqual(result["total_cbm"], 0.6)
+        self.assertEqual(result["cost_per_cbm"], 1000.0)
+        self.assertEqual(result["total_shipping"], 600.0)
+        self.assertEqual(result["total_bank_fee"], 150.0)
+        self.assertEqual(result["total_freight"], 750.0)
+
+        l1, l2 = result["lines"]
+        # L1: FOB 500 (1/3 of 1500) -> bank fee 50 ($0.50/u); CBM 0.10 (1/6 of 0.60) -> shipping 100 ($1.00/u) -> landed 6.50/u
+        self.assertEqual(l1["allocated_shipping"], 100.0)
+        self.assertEqual(l1["allocated_bank_fee"], 50.0)
+        self.assertEqual(l1["allocated_freight"], 150.0)
+        self.assertEqual(l1["unit_shipping"], 1.0)
+        self.assertEqual(l1["unit_bank_fee"], 0.5)
+        self.assertEqual(l1["unit_landed_cost_estimate"], 6.5)
+
+        # L2: FOB 1000 (2/3 of 1500) -> bank fee 100 ($10/u); CBM 0.50 (5/6 of 0.60) -> shipping 500 ($50/u) -> landed 160/u
+        self.assertEqual(l2["allocated_shipping"], 500.0)
+        self.assertEqual(l2["allocated_bank_fee"], 100.0)
+        self.assertEqual(l2["allocated_freight"], 600.0)
+        self.assertEqual(l2["unit_shipping"], 50.0)
+        self.assertEqual(l2["unit_bank_fee"], 10.0)
+        self.assertEqual(l2["unit_landed_cost_estimate"], 160.0)
+
+    def test_validate_shipment_input_accepts_cbm_and_bank_fee_charges(self) -> None:
+        cleaned = validate_shipment_input(
+            {
+                "status": "Borrador",
+                "carrier": "Maersk",
+                "total_cbm": "1.25",
+                "allocation_basis": "volume",
+                "lines": [
+                    {"purchase_order": "PO-1", "purchase_order_item": "POI-1", "item_code": "SKU-1", "qty": 10, "cbm": "0.75"},
+                    {"purchase_order": "PO-1", "purchase_order_item": "POI-2", "item_code": "SKU-2", "qty": 5, "cbm": "0.50"},
+                ],
+                "charges": [
+                    {"charge_type": "Flete", "amount": 500, "currency": "USD", "exchange_rate": 1, "allocation_basis": "volume"},
+                    {"charge_type": "Comisión interbancaria", "amount": 45, "currency": "USD", "exchange_rate": 1, "allocation_basis": "value"},
+                ],
+            }
+        )
+        self.assertEqual(cleaned["total_cbm"], 1.25)
+        self.assertEqual(cleaned["lines"][0]["cbm"], 0.75)
+        self.assertEqual(cleaned["charges"][1]["charge_type"], "Comisión interbancaria")
+        self.assertEqual(cleaned["charges"][1]["allocation_basis"], "value")
+
+        with self.assertRaisesRegex(ValueError, "CBM total"):
+            validate_shipment_input(
+                {
+                    "status": "Borrador",
+                    "total_cbm": -1,
+                    "lines": [{"purchase_order": "PO-1", "purchase_order_item": "POI-1", "item_code": "SKU-1", "qty": 1}],
+                }
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
  "engine": "InnoDB",
  "field_order": [
   "charge_type",
+  "allocation_basis",
   "description",
   "amount",
   "currency",
@@ -17,8 +18,15 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Tipo de cargo",
-   "options": "Flete\nAduana\nSeguro\nOtro",
+   "options": "Flete\nComisión interbancaria\nAduana\nSeguro\nOtro",
    "reqd": 1
+  },
+  {
+   "fieldname": "allocation_basis",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Base de reparto del cargo",
+   "options": "\nvolume\nvalue\nquantity"
   },
   {
    "fieldname": "description",

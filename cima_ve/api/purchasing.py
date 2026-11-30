@@ -162,6 +162,7 @@ def _get_shipment_cost_lines(shipment_doc, receipt_quantities: dict[str, float] 
                 "line_id": line.name,
                 "item_code": line.item_code,
                 "qty": float(line.qty or 0),
+                "cbm": float(getattr(line, "cbm", 0) or 0),
                 "unit_cost_base": rate,
                 "unit_volume": float(item.get("volume") or 0) if item else 0,
                 "volume_uom": str(item.get("volume_uom") or "") if item else "",
@@ -178,6 +179,8 @@ def _build_shipment_cost_estimate(shipment_doc, receipt_quantities: dict[str, fl
         lines, company_currency = _get_shipment_cost_lines(shipment_doc, receipt_quantities)
         charges = [
             {
+                "charge_type": getattr(charge, "charge_type", None) or "Flete",
+                "allocation_basis": getattr(charge, "allocation_basis", None) or "",
                 "description": charge.description or charge.charge_type,
                 "amount": charge.amount,
                 "currency": charge.currency,
@@ -191,6 +194,7 @@ def _build_shipment_cost_estimate(shipment_doc, receipt_quantities: dict[str, fl
             basis=shipment_doc.allocation_basis or "volume",
             receipt_quantities=receipt_quantities,
             base_currency=company_currency,
+            total_cbm=float(getattr(shipment_doc, "total_cbm", 0) or 0),
         )
     except (AttributeError, TypeError, ValueError) as exc:
         return {"warnings": [str(exc)], "lines": [], "total_freight": 0, "currency": "", "basis_applied": ""}
@@ -670,6 +674,7 @@ def create_shipment(payload: str | dict) -> dict:
             "tracking_number": cleaned["tracking_number"],
             "tracking_unavailable_reason": cleaned["tracking_unavailable_reason"],
             "eta": cleaned["eta"] or None,
+            "total_cbm": cleaned["total_cbm"],
             "status": cleaned["status"],
             "allocation_basis": cleaned["allocation_basis"],
             "notes": cleaned["notes"],
@@ -679,6 +684,7 @@ def create_shipment(payload: str | dict) -> dict:
                     "purchase_order_item": line["purchase_order_item"],
                     "item_code": line["item_code"],
                     "qty": line["qty"],
+                    "cbm": line.get("cbm", 0),
                     "warehouse": line["warehouse"] or purchase_items[line["purchase_order_item"]].warehouse,
                 }
                 for line in requested_lines
@@ -697,22 +703,33 @@ def get_shipments(limit: int = 100) -> list[dict]:
 
     _require_permission("Cima Shipment", "read")
     limit = min(max(int(limit or 100), 1), 500)
+    shipment_meta = frappe.get_meta("Cima Shipment")
+    line_meta = frappe.get_meta("Cima Shipment Line")
+    shipment_fields = [
+        "name", "company", "carrier", "tracking_number", "tracking_unavailable_reason",
+        "eta", "status", "receipt_status", "allocation_basis", "modified",
+    ]
+    if shipment_meta and shipment_meta.has_field("total_cbm"):
+        shipment_fields.append("total_cbm")
+    line_fields = ["name", "purchase_order", "purchase_order_item", "item_code", "qty", "warehouse"]
+    if line_meta and line_meta.has_field("cbm"):
+        line_fields.append("cbm")
+
     shipment_rows = frappe.get_list(
         "Cima Shipment",
         filters={"status": ["!=", "Cancelado"]},
-        fields=[
-            "name", "company", "carrier", "tracking_number", "tracking_unavailable_reason",
-            "eta", "status", "receipt_status", "allocation_basis", "modified",
-        ],
+        fields=shipment_fields,
         order_by="modified desc",
         page_length=limit,
     )
     for row in shipment_rows:
         shipment_doc = frappe.get_doc("Cima Shipment", row.name)
         _require_permission("Cima Shipment", "read", shipment_doc)
+        row["total_cbm"] = float(getattr(shipment_doc, "total_cbm", 0) or 0)
         row["charges"] = [
             {
                 "charge_type": charge.charge_type,
+                "allocation_basis": getattr(charge, "allocation_basis", None) or "",
                 "description": charge.description,
                 "amount": charge.amount,
                 "currency": charge.currency,
@@ -724,11 +741,12 @@ def get_shipments(limit: int = 100) -> list[dict]:
         row["items"] = frappe.get_all(
             "Cima Shipment Line",
             filters={"parent": row.name},
-            fields=["name", "purchase_order", "purchase_order_item", "item_code", "qty", "warehouse"],
+            fields=line_fields,
             order_by="idx asc",
         )
         received = _get_received_quantities([item.name for item in row["items"]])
         for item in row["items"]:
+            item["cbm"] = float(item.get("cbm") or 0)
             item["received_qty"] = received.get(item.name, 0)
             item["qty_pending"] = max(float(item.qty or 0) - item["received_qty"], 0)
         row["cost_estimate"] = _build_shipment_cost_estimate(shipment_doc)
@@ -744,6 +762,7 @@ def update_shipment(
     tracking_unavailable_reason: str = "",
     eta: str = "",
     notes: str = "",
+    total_cbm: float | str | None = None,
 ) -> dict:
     """Actualiza el seguimiento manual y conserva cada cambio como evento."""
     import frappe
@@ -777,10 +796,18 @@ def update_shipment(
     doc.tracking_number = str(tracking_number or "").strip()
     doc.tracking_unavailable_reason = str(tracking_unavailable_reason or "").strip()
     doc.eta = normalized_eta or None
+    if total_cbm not in (None, ""):
+        try:
+            cbm_val = float(total_cbm)
+            if cbm_val < 0:
+                raise ValueError
+            doc.total_cbm = round(cbm_val, 6)
+        except (TypeError, ValueError):
+            frappe.throw("El CBM total del flete debe ser un número no negativo.")
     doc.notes = str(notes or "").strip()
     labels = {
         "status": "Estado",
-        "carrier": "Transportista",
+        "carrier": "Naviera / Transportista",
         "tracking_number": "Tracking",
         "tracking_unavailable_reason": "Motivo sin tracking",
         "eta": "ETA",
@@ -809,7 +836,13 @@ def get_shipment_cost_estimate(shipment: str) -> dict:
 
 
 @whitelist(methods=["POST"])
-def update_shipment_costs(shipment: str, charges: str | list[dict], allocation_basis: str = "volume") -> dict:
+def update_shipment_costs(
+    shipment: str,
+    charges: str | list[dict],
+    allocation_basis: str = "volume",
+    total_cbm: float | str | None = None,
+    line_cbms: str | dict | list[dict] | None = None,
+) -> dict:
     import frappe
 
     doc = frappe.get_doc("Cima Shipment", str(shipment or "").strip())
@@ -817,12 +850,25 @@ def update_shipment_costs(shipment: str, charges: str | list[dict], allocation_b
     normalized_charges = _parse_json(charges, "cargos")
     if normalized_charges and not frappe.has_permission("Account", "read"):
         frappe.throw("No tienes permiso para consultar cuentas de gasto.", frappe.PermissionError)
+
+    cbm_map: dict[str, float] = {}
+    if line_cbms not in (None, ""):
+        parsed_cbms = _parse_json(line_cbms, "CBM por línea")
+        if isinstance(parsed_cbms, dict):
+            for k, v in parsed_cbms.items():
+                cbm_map[str(k)] = float(v or 0)
+        elif isinstance(parsed_cbms, list):
+            for row in parsed_cbms:
+                if isinstance(row, dict) and row.get("shipment_line"):
+                    cbm_map[str(row["shipment_line"])] = float(row.get("cbm") or 0)
+
     data = {
         "status": doc.status,
         "carrier": doc.carrier,
         "tracking_number": doc.tracking_number,
         "tracking_unavailable_reason": doc.tracking_unavailable_reason,
         "eta": str(doc.eta or ""),
+        "total_cbm": float(total_cbm) if total_cbm not in (None, "") else float(getattr(doc, "total_cbm", 0) or 0),
         "allocation_basis": allocation_basis,
         "charges": normalized_charges,
         "lines": [
@@ -831,6 +877,7 @@ def update_shipment_costs(shipment: str, charges: str | list[dict], allocation_b
                 "purchase_order_item": line.purchase_order_item,
                 "item_code": line.item_code,
                 "qty": line.qty,
+                "cbm": cbm_map[line.name] if line.name in cbm_map else float(getattr(line, "cbm", 0) or 0),
                 "warehouse": line.warehouse,
             }
             for line in doc.items
@@ -838,26 +885,37 @@ def update_shipment_costs(shipment: str, charges: str | list[dict], allocation_b
     }
     cleaned = _clean_shipment_input(data)
     before = [
-        (charge.charge_type, charge.description, charge.amount, charge.currency, charge.exchange_rate, charge.expense_account)
+        (
+            charge.charge_type, getattr(charge, "allocation_basis", None) or "",
+            charge.description, charge.amount, charge.currency, charge.exchange_rate, charge.expense_account,
+        )
         for charge in doc.charges
     ]
     after = [
         (
-            charge["charge_type"], charge["description"], charge["amount"],
+            charge["charge_type"], charge.get("allocation_basis") or "",
+            charge["description"], charge["amount"],
             charge["currency"], charge["exchange_rate"], charge["expense_account"],
         )
         for charge in cleaned["charges"]
     ]
     old_basis = doc.allocation_basis
+    old_total_cbm = float(getattr(doc, "total_cbm", 0) or 0)
     doc.allocation_basis = cleaned["allocation_basis"]
+    doc.total_cbm = cleaned["total_cbm"]
+    cbm_changed = old_total_cbm != cleaned["total_cbm"]
+    for line, cleaned_line in zip(doc.items, cleaned["lines"]):
+        if float(getattr(line, "cbm", 0) or 0) != cleaned_line["cbm"]:
+            line.cbm = cleaned_line["cbm"]
+            cbm_changed = True
     doc.charges = []
     for charge in cleaned["charges"]:
         doc.append("charges", charge)
-    if before != after or old_basis != doc.allocation_basis:
+    if before != after or old_basis != doc.allocation_basis or cbm_changed:
         _record_shipment_event(
             doc,
             "Costos estimados actualizados",
-            f"Base de reparto: {doc.allocation_basis}; cargos configurados: {len(after)}.",
+            f"Base de reparto: {doc.allocation_basis}; CBM total: {doc.total_cbm:g}; cargos configurados: {len(after)}.",
         )
     doc.save()
     return {"ok": True, "shipment": doc.name, "cost_estimate": _build_shipment_cost_estimate(doc)}
@@ -1219,6 +1277,8 @@ def create_landed_cost_voucher_draft(shipment: str) -> dict:
         line["already_received_qty"] = previous_costed_qty_by_line.get(line["line_id"], 0)
     charge_inputs = [
         {
+            "charge_type": getattr(charge, "charge_type", None) or "Flete",
+            "allocation_basis": getattr(charge, "allocation_basis", None) or "",
             "description": charge.description or charge.charge_type,
             "amount": charge.amount,
             "currency": charge.currency,
@@ -1233,6 +1293,7 @@ def create_landed_cost_voucher_draft(shipment: str) -> dict:
             basis=doc.allocation_basis or "volume",
             receipt_quantities=receipt_qty_by_line,
             base_currency=company_currency,
+            total_cbm=float(getattr(doc, "total_cbm", 0) or 0),
         )
     except ValueError as exc:
         frappe.throw(f"No se puede crear el LCV con el reparto actual: {exc}")

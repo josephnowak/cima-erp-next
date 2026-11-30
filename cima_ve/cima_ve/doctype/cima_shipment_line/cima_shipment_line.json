@@ -6,6 +6,7 @@
   "purchase_order_item",
   "item_code",
   "qty",
+  "cbm",
   "received_qty",
   "warehouse"
  ],
@@ -41,6 +42,14 @@
    "label": "Cantidad asignada",
    "precision": "6",
    "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "cbm",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "CBM línea",
+   "precision": "6"
   },
   {
    "default": "0",

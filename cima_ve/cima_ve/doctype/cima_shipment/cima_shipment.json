@@ -12,6 +12,7 @@
   "tracking_number",
   "tracking_unavailable_reason",
   "eta",
+  "total_cbm",
   "allocation_basis",
   "notes",
   "items_section",
@@ -52,7 +53,7 @@
    "fieldname": "carrier",
    "fieldtype": "Data",
    "in_list_view": 1,
-   "label": "Transportista"
+   "label": "Empresa naviera / Transportista"
   },
   {
    "fieldname": "tracking_number",
@@ -70,6 +71,14 @@
    "fieldtype": "Date",
    "in_list_view": 1,
    "label": "Llegada estimada"
+  },
+  {
+   "default": "0",
+   "fieldname": "total_cbm",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "CBM total del flete",
+   "precision": "6"
   },
   {
    "default": "volume",

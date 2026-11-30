@@ -239,8 +239,11 @@ def get_product_loader_bootstrap() -> dict:
         filters={"enabled": 1},
         pluck="name",
         order_by="name asc",
-        limit_page_length=50,
-    ) or ["Nos", "Unit"]
+        limit_page_length=500,
+    ) or ["Unidad", "Nos", "Unit"]
+    priority_uoms = ["Unidad", "Nos", "Unit", "Caja", "Bulto", "Paquete", "Par", "Combo", "Metro", "Kg", "Litro"]
+    ordered_uoms = [u for u in priority_uoms if u in uoms] + [u for u in uoms if u not in priority_uoms]
+    uoms = ordered_uoms or ["Unidad", "Nos", "Unit"]
 
     detal_pl, mayor_pl = _resolve_price_lists()
     exchange_rate = {"bcv_rate": 0.0, "adjusted_rate": 0.0}
@@ -258,7 +261,7 @@ def get_product_loader_bootstrap() -> dict:
         "item_groups": item_groups,
         "default_item_group": next((g for g in item_groups if "product" in g.lower()), item_groups[0] if item_groups else "Products"),
         "uoms": uoms,
-        "default_uom": next((u for u in uoms if u in ("Nos", "Unidad", "Unit")), uoms[0]),
+        "default_uom": next((u for u in ("Unidad", "Nos", "Unit") if u in uoms), uoms[0]),
         "detal_price_list": detal_pl,
         "mayor_price_list": mayor_pl,
         "exchange_rate": exchange_rate,
