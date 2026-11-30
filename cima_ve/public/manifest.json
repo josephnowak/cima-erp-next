@@ -5,7 +5,7 @@
   "start_url": "/vendedor",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
   "background_color": "#1c2532",
   "theme_color": "#1c2532",
   "icons": [

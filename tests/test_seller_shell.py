@@ -18,6 +18,7 @@ class SellerShellTests(unittest.TestCase):
         manifest = json.loads((ROOT / "public" / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["start_url"], "/vendedor")
         self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual(manifest["orientation"], "any")
         for icon in manifest["icons"]:
             name = icon["src"].rsplit("/", 1)[-1]
             self.assertTrue((ROOT / "public" / "images" / name).exists(), name)

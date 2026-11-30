@@ -10,7 +10,7 @@
       Object.keys(attrs).forEach((k) => el.setAttribute(k, attrs[k]));
       head.appendChild(el);
     };
-    add("link", { rel: "manifest", href: "/assets/cima_ve/manifest.json" });
+    add("link", { rel: "manifest", href: "/assets/cima_ve/manifest.json?v=2" });
     add("link", { rel: "apple-touch-icon", href: "/assets/cima_ve/images/icon-192.png" });
     add("meta", { name: "theme-color", content: "#1c2532" });
     add("meta", { name: "mobile-web-app-capable", content: "yes" });

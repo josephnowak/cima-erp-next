@@ -89,6 +89,12 @@
   }
 }
 
+@media (min-width: 768px) and (orientation: landscape) {
+  .cima-grid-invoice {
+    grid-template-columns: 1.25fr 1fr;
+  }
+}
+
 .cima-card {
   background: var(--cima-surface, var(--card-bg, #ffffff));
   border: 1px solid var(--cima-border, var(--border-color, #e2e8f0));

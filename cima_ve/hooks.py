@@ -5,7 +5,7 @@ app_description = "Integración de Cashea y Facturación Fiscal Digital SENIAT p
 app_email = "cimaelectronic@gmail.com"
 app_license = "MIT"
 
-app_include_js = ["/assets/cima_ve/js/seller_shell.js?v=10"]
+app_include_js = ["/assets/cima_ve/js/seller_shell.js?v=11"]
 app_include_css = [
     "/assets/cima_ve/css/seller_shell.css?v=10",
     "/assets/cima_ve/css/cima_brand.css?v=12",
