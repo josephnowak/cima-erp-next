@@ -147,6 +147,24 @@ class CimaNotasEntrega {
 			const note = (this.data?.notes || []).find((n) => n.name === dnName);
 			if (note) this.openRevertDialog(note);
 		});
+
+		root.on("click", "[data-undo-pay-dn]", (e) => {
+			const dnName = $(e.currentTarget).attr("data-undo-pay-dn");
+			const note = (this.data?.notes || []).find((n) => n.name === dnName);
+			if (note) this.openUndoPaymentDialog(note);
+		});
+
+		root.on("click", "[data-attach-proof-client]", (e) => {
+			const cust = $(e.currentTarget).attr("data-attach-proof-client");
+			const client = (this.data?.clients || []).find((c) => c.customer === cust);
+			if (client) this.openAttachProofDialog(client, "");
+		});
+
+		root.on("click", "[data-attach-proof-dn]", (e) => {
+			const dnName = $(e.currentTarget).attr("data-attach-proof-dn");
+			const client = (this.data?.clients || []).find((c) => (c.notes || []).some((n) => n.name === dnName));
+			if (client) this.openAttachProofDialog(client, dnName);
+		});
 	}
 
 	loadNotes(page = 1) {
@@ -298,6 +316,7 @@ class CimaNotasEntrega {
 						? `<span class="label" style="background:#fee2e2;color:#991b1b;border:1px solid #fecaca;font-size:11px;font-weight:700;">${client.overdue_count} VENCIDA(S) · $${Number(client.overdue_total || 0).toFixed(2)}</span>`
 						: "";
 				const canPayClient = pendingUsd > 0.01;
+				const hasPaidNotes = notes.some((n) => n.ve_ne_estado === "Pagada" || n.ve_ne_estado === "Pago Parcial");
 
 				const rowsHtml = notes
 					.map((n) => {
@@ -354,10 +373,14 @@ class CimaNotasEntrega {
 						}
 						if (noteProofLink) resolutionHtml += `<div class="small">${noteProofLink}</div>`;
 
+						const isPaidOrPartial = n.ve_ne_estado === "Pagada" || n.ve_ne_estado === "Pago Parcial";
 						const canRevert = isAdmin && n.ve_ne_estado !== "Cancelada";
+						const canUndoPayment = isAdmin && isPaidOrPartial;
 						const actionsHtml = `
 							<div class="cima-ne-actions">
 								<button type="button" class="btn btn-xs btn-default" data-doc-dn="${frappe.utils.escape_html(n.name)}" title="Generar documento imprimible">📄 Documento</button>
+								${isPaidOrPartial ? `<button type="button" class="btn btn-xs btn-default" data-attach-proof-dn="${frappe.utils.escape_html(n.name)}" title="Adjuntar o cambiar captura de pago">📎 Capture</button>` : ""}
+								${canUndoPayment ? `<button type="button" class="btn btn-xs btn-warning" data-undo-pay-dn="${frappe.utils.escape_html(n.name)}" title="Anula solo el pago y deja la nota Pendiente sin borrar productos">↩️ Deshacer pago</button>` : ""}
 								${canRevert ? `<button type="button" class="btn btn-xs btn-danger" data-revert-dn="${frappe.utils.escape_html(n.name)}">Revertir</button>` : ""}
 							</div>
 						`;
@@ -438,6 +461,7 @@ class CimaNotasEntrega {
 									<div style="font-size:17px;font-weight:800;color:${canPayClient ? "#1d4ed8" : "#15803d"};">$${pendingUsd.toFixed(2)}${pendingBsHtml}</div>
 								</div>
 								<button type="button" class="btn btn-sm btn-default" data-doc-client="${frappe.utils.escape_html(client.customer)}">📄 Documento Cliente</button>
+								${hasPaidNotes ? `<button type="button" class="btn btn-sm btn-info" data-attach-proof-client="${frappe.utils.escape_html(client.customer)}">📎 Adjuntar Comprobante</button>` : ""}
 								${canPayClient ? `<button type="button" class="btn btn-sm btn-success" data-pay-client="${frappe.utils.escape_html(client.customer)}">💳 Registrar Pago Cliente</button>` : `<span class="label label-success">Al día</span>`}
 							</div>
 						</div>
@@ -541,7 +565,7 @@ class CimaNotasEntrega {
 					fieldname: "screenshot_box",
 					options: `
 						<div class="form-group" id="ne-screenshot-group">
-							<label class="control-label small">Foto / Captura de Pantalla / Comprobante</label>
+							<label class="control-label small" id="ne-screenshot-label">Foto / Captura de Pantalla / Comprobante</label>
 							<input type="file" id="ne-payment-screenshot" class="form-control input-sm" accept="image/*,.pdf" />
 							<div id="ne-screenshot-preview" class="small text-muted mt-1"></div>
 						</div>
@@ -564,6 +588,10 @@ class CimaNotasEntrega {
 				let screenshotUrl = "";
 				const fileInput = d.$wrapper.find("#ne-payment-screenshot")[0];
 				const file = fileInput && fileInput.files && fileInput.files[0];
+				if (!isCash && !file) {
+					frappe.msgprint("Debes adjuntar la foto o captura del comprobante de pago antes de registrar este pago.");
+					return;
+				}
 				if (file && pendingNotes.length) {
 					if (file.size > 5 * 1024 * 1024) {
 						frappe.msgprint("El comprobante supera el tamaño máximo permitido de 5 MB.");
@@ -632,6 +660,11 @@ class CimaNotasEntrega {
 			const cash = isCashMethod(method);
 			d.set_df_property("reference", "hidden", cash ? 1 : 0);
 			d.$wrapper.find("#ne-screenshot-group").show();
+			d.$wrapper.find("#ne-screenshot-label").html(
+				cash
+					? `Foto / Captura de Pantalla / Comprobante <span class="text-muted">(Opcional para efectivo)</span>`
+					: `Foto / Captura de Pantalla / Comprobante <span style="color:#dc2626;font-weight:700;">* (Obligatorio)</span>`
+			);
 		};
 
 		const updatePreview = () => {
@@ -723,6 +756,194 @@ class CimaNotasEntrega {
 				if (win && !win.closed) win.close();
 			},
 		});
+	}
+
+	openAttachProofDialog(client, preselectedDnName = "") {
+		const paidNotes = (client.notes || []).filter(
+			(n) => n.ve_ne_estado === "Pagada" || n.ve_ne_estado === "Pago Parcial"
+		);
+		if (!paidNotes.length) {
+			frappe.msgprint("Este cliente no tiene Notas de Entrega pagadas o con pago parcial visibles.");
+			return;
+		}
+		const hasProof = (n) => {
+			if ((n.ve_ne_comprobante_url || "").trim()) return true;
+			const hist = Array.isArray(n.payment_history) ? n.payment_history : [];
+			return hist.some((h) => Boolean((h.screenshot_url || "").trim()));
+		};
+		const anyMissing = paidNotes.some((n) => !hasProof(n));
+		const rowsHtml = paidNotes
+			.map((n) => {
+				const proofPresent = hasProof(n);
+				const checked = preselectedDnName
+					? n.name === preselectedDnName
+					: anyMissing
+					? !proofPresent
+					: true;
+				const badge = proofPresent
+					? `<span class="label label-success" style="font-size:10px;">Con captura</span>`
+					: `<span class="label label-warning" style="font-size:10px;">Sin captura</span>`;
+				return `
+					<tr>
+						<td class="text-center"><input type="checkbox" data-attach-dn="${frappe.utils.escape_html(n.name)}" ${checked ? "checked" : ""} /></td>
+						<td><strong>${frappe.utils.escape_html(n.name)}</strong></td>
+						<td>${frappe.utils.escape_html(n.posting_date || "")}</td>
+						<td class="text-right">$${Number(n.paid_amount || n.total_to_pay || n.amount || 0).toFixed(2)}</td>
+						<td>${frappe.utils.escape_html(n.ve_ne_estado || "")}</td>
+						<td>${badge}</td>
+					</tr>
+				`;
+			})
+			.join("");
+
+		const d = new frappe.ui.Dialog({
+			title: `Adjuntar Comprobante de Pago — ${client.customer_name || client.customer}`,
+			size: "large",
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "notes_picker",
+					options: `
+						<p class="small text-muted mb-2">Selecciona una o varias notas cubiertas por este mismo comprobante de pago (no altera inventario ni facturas).</p>
+						<div class="mb-2" style="display:flex;gap:6px;">
+							<button type="button" class="btn btn-xs btn-default" id="ne-attach-select-all">Seleccionar todas</button>
+							<button type="button" class="btn btn-xs btn-default" id="ne-attach-select-none">Limpiar selección</button>
+						</div>
+						<div class="table-responsive" style="max-height:240px;overflow:auto;">
+							<table class="table table-bordered table-condensed table-sm mb-0" style="font-size:12px;">
+								<thead><tr><th style="width:36px;"></th><th>Nota</th><th>Fecha</th><th class="text-right">Pagado</th><th>Estado</th><th>Captura</th></tr></thead>
+								<tbody>${rowsHtml}</tbody>
+							</table>
+						</div>
+					`,
+				},
+				{
+					label: "Referencia de pago (opcional)",
+					fieldname: "reference",
+					fieldtype: "Data",
+					description: "Se guardará en las notas seleccionadas si la indicas.",
+				},
+				{
+					fieldtype: "HTML",
+					fieldname: "file_box",
+					options: `
+						<div class="form-group">
+							<label class="control-label small">Foto / Captura de Pantalla / Comprobante <span style="color:#dc2626;font-weight:700;">*</span></label>
+							<input type="file" id="ne-attach-proof-file" class="form-control input-sm" accept="image/*,.pdf" />
+							<div id="ne-attach-proof-preview" class="small text-muted mt-1"></div>
+						</div>
+					`,
+				},
+				{
+					label: "Enviar comprobante al grupo de WhatsApp Capture de pagos",
+					fieldname: "notify_whatsapp",
+					fieldtype: "Check",
+					default: 1,
+				},
+			],
+			primary_action_label: "Guardar Comprobante",
+			primary_action: async (values) => {
+				const selected = d.$wrapper
+					.find("[data-attach-dn]:checked")
+					.toArray()
+					.map((el) => $(el).attr("data-attach-dn"))
+					.filter(Boolean);
+				if (!selected.length) {
+					frappe.msgprint("Selecciona al menos una Nota de Entrega.");
+					return;
+				}
+				const fileInput = d.$wrapper.find("#ne-attach-proof-file")[0];
+				const file = fileInput && fileInput.files && fileInput.files[0];
+				if (!file) {
+					frappe.msgprint("Selecciona la foto o PDF del comprobante de pago.");
+					return;
+				}
+				if (file.size > 5 * 1024 * 1024) {
+					frappe.msgprint("El comprobante supera el tamaño máximo permitido de 5 MB.");
+					return;
+				}
+				try {
+					const b64 = await new Promise((resolve, reject) => {
+						const reader = new FileReader();
+						reader.onload = () => resolve(String(reader.result || ""));
+						reader.onerror = () => reject(new Error("read_error"));
+						reader.readAsDataURL(file);
+					});
+					frappe.call({
+						method: "cima_ve.api.delivery_notes.attach_payment_proof_to_delivery_notes",
+						args: {
+							delivery_notes: JSON.stringify(selected),
+							file_name: file.name,
+							file_data_base64: b64,
+							reference: values.reference || "",
+							notify_whatsapp: values.notify_whatsapp ? 1 : 0,
+						},
+						freeze: true,
+						freeze_message: "Subiendo comprobante y vinculando a las notas...",
+						callback: (r) => {
+							if (r.message && r.message.ok) {
+								d.hide();
+								frappe.show_alert({
+									message: `Comprobante adjuntado a ${selected.length} nota(s) de entrega.`,
+									indicator: "green",
+								});
+								this.loadNotes();
+							}
+						},
+					});
+				} catch (err) {
+					frappe.msgprint("No se pudo leer el archivo seleccionado.");
+				}
+			},
+		});
+		d.show();
+		d.$wrapper.on("click", "#ne-attach-select-all", () => d.$wrapper.find("[data-attach-dn]").prop("checked", true));
+		d.$wrapper.on("click", "#ne-attach-select-none", () => d.$wrapper.find("[data-attach-dn]").prop("checked", false));
+		d.$wrapper.on("change", "#ne-attach-proof-file", (e) => {
+			const file = e.target.files && e.target.files[0];
+			d.$wrapper.find("#ne-attach-proof-preview").text(file ? `Archivo seleccionado: ${file.name}` : "");
+		});
+	}
+
+	openUndoPaymentDialog(note) {
+		const d = new frappe.ui.Dialog({
+			title: `Deshacer Pago — ${note.name}`,
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "warn",
+					options: `<p>Al deshacer el pago de <strong>${frappe.utils.escape_html(note.name)}</strong>, se anularán únicamente los pagos y la factura (<strong>${frappe.utils.escape_html(note.ve_ne_factura || "asociada")}</strong>) y la Nota de Entrega volverá a estado <strong>Pendiente</strong>.</p><p class="text-muted small"><strong>La Nota de Entrega y sus productos NO se eliminan ni se devuelve inventario</strong>; podrás volver a registrar el pago correctamente enseguida.</p>`,
+				},
+				{
+					label: "Motivo (Opcional)",
+					fieldname: "reason",
+					fieldtype: "Small Text",
+				},
+			],
+			primary_action_label: "Confirmar — Volver a Pendiente",
+			primary_action: (values) => {
+				frappe.call({
+					method: "cima_ve.api.delivery_notes.undo_delivery_note_payment",
+					args: {
+						delivery_note: note.name,
+						reason: values.reason || "",
+					},
+					freeze: true,
+					freeze_message: "Anulando pago y devolviendo nota a Pendiente...",
+					callback: (r) => {
+						if (r.message && r.message.ok) {
+							d.hide();
+							frappe.show_alert({
+								message: `Pago deshecho. ${note.name} volvió a estado Pendiente.`,
+								indicator: "orange",
+							});
+							this.loadNotes();
+						}
+					},
+				});
+			},
+		});
+		d.show();
 	}
 
 	openRevertDialog(note) {

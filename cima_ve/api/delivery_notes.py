@@ -1631,6 +1631,125 @@ def revert_delivery_note(delivery_note: str, reason: str = "") -> dict:
 
 
 @whitelist()
+def undo_delivery_note_payment(delivery_note: str, reason: str = "") -> dict:
+    """Anula únicamente el pago y la factura asociada a una Nota de Entrega (solo admin),
+    dejando la Nota de Entrega activa en estado Pendiente sin devolver inventario ni borrar productos.
+    """
+    import frappe
+    from frappe.utils import now_datetime
+    from cima_ve.services.delivery_note_service import parse_payment_history
+
+    frappe.only_for("System Manager")
+
+    dn = frappe.get_doc("Delivery Note", delivery_note)
+    if dn.docstatus != 1 or getattr(dn, "ve_ne_estado", "") == "Cancelada":
+        frappe.throw("Solo se puede deshacer el pago de Notas de Entrega activas (no canceladas).")
+
+    has_payment = bool(
+        getattr(dn, "ve_ne_estado", "") in ("Pagada", "Pago Parcial")
+        or (getattr(dn, "ve_ne_factura", "") or "").strip()
+        or float(getattr(dn, "ve_ne_monto_pagado", 0) or 0) > 0
+    )
+    if not has_payment:
+        frappe.throw("Esta Nota de Entrega no tiene pagos registrados para deshacer.")
+
+    resolved_at = str(now_datetime())
+    resolved_by = frappe.session.user
+    clean_reason = (reason or "").strip() or "Pago deshecho desde Notas de Entrega"
+
+    cancelled_payment_entries: list[str] = []
+    cancelled_invoice = ""
+    si_name = (getattr(dn, "ve_ne_factura", "") or "").strip()
+    si = None
+    pe_names: list[str] = []
+
+    if si_name:
+        si = frappe.get_doc("Sales Invoice", si_name)
+        fiscal_ctrl = (getattr(si, "ve_numero_control", "") or "").strip()
+        if fiscal_ctrl:
+            frappe.throw(
+                f"La factura {si.name} tiene número de control fiscal ({fiscal_ctrl}). Emite una Nota de Crédito en lugar de deshacer el pago."
+            )
+        linked_pes = frappe.get_all(
+            "Payment Entry Reference",
+            filters={
+                "reference_doctype": "Sales Invoice",
+                "reference_name": si.name,
+            },
+            pluck="parent",
+            limit_page_length=0,
+        )
+        pe_names.extend([p for p in (linked_pes or []) if p])
+
+    hist_raw = getattr(dn, "ve_ne_historial_pagos", "") if dn.meta.has_field("ve_ne_historial_pagos") else ""
+    for entry in parse_payment_history(hist_raw):
+        pe_id = (entry.get("payment_entry") or "").strip()
+        if pe_id:
+            pe_names.append(pe_id)
+
+    seen_pes: set[str] = set()
+    for pe_name in pe_names:
+        if pe_name in seen_pes:
+            continue
+        seen_pes.add(pe_name)
+        pe = frappe.get_doc("Payment Entry", pe_name)
+        if pe.docstatus == 1:
+            pe.flags.ignore_permissions = True
+            pe.cancel()
+            cancelled_payment_entries.append(pe.name)
+
+    if si_name:
+        si = frappe.get_doc("Sales Invoice", si_name)
+    if si and si.docstatus == 1:
+        si.flags.ignore_permissions = True
+        si.cancel()
+        cancelled_invoice = si.name
+
+    dn = frappe.get_doc("Delivery Note", delivery_note)
+    base_total = round(float(getattr(dn, "grand_total", 0) or 0.0), 2)
+    dn.db_set("ve_ne_estado", "Pendiente")
+    dn.db_set("ve_ne_fecha_resolucion", None)
+    dn.db_set("ve_ne_usuario_resolucion", "")
+    dn.db_set("ve_ne_metodo_pago", "")
+    dn.db_set("ve_ne_aplica_iva", 0)
+    dn.db_set("ve_ne_aplica_igtf", 0)
+    dn.db_set("ve_ne_factura", "")
+    if dn.meta.has_field("ve_ne_monto_total"):
+        dn.db_set("ve_ne_monto_total", base_total)
+    if dn.meta.has_field("ve_ne_monto_pagado"):
+        dn.db_set("ve_ne_monto_pagado", 0.0)
+    if dn.meta.has_field("ve_ne_saldo_pendiente"):
+        dn.db_set("ve_ne_saldo_pendiente", base_total)
+    if dn.meta.has_field("ve_ne_monto_pagado_bs"):
+        dn.db_set("ve_ne_monto_pagado_bs", 0.0)
+    if dn.meta.has_field("ve_ne_historial_pagos"):
+        dn.db_set("ve_ne_historial_pagos", "")
+    if dn.meta.has_field("ve_ne_comprobante_url"):
+        dn.db_set("ve_ne_comprobante_url", "")
+
+    extra_parts = []
+    if cancelled_invoice:
+        extra_parts.append(f"Factura anulada: {cancelled_invoice}")
+    if cancelled_payment_entries:
+        extra_parts.append(f"Pagos anulados: {', '.join(cancelled_payment_entries)}")
+    extra_txt = f" ({'; '.join(extra_parts)})" if extra_parts else ""
+    dn.flags.ignore_permissions = True
+    dn.add_comment(
+        "Comment",
+        f"Pago DESHECHO por {resolved_by} el {resolved_at}. Motivo: {clean_reason}. Nota conservada en Pendiente sin tocar inventario.{extra_txt}",
+    )
+
+    return {
+        "ok": True,
+        "delivery_note": dn.name,
+        "ve_ne_estado": "Pendiente",
+        "cancelled_invoice": cancelled_invoice,
+        "cancelled_payment_entries": cancelled_payment_entries,
+        "remaining_amount": base_total,
+    }
+
+
+@whitelist()
 def purge_cancelled_delivery_notes(include_orphan_sales_docs: bool = False) -> dict:
     """Elimina permanentemente Notas de Entrega ya canceladas (docstatus=2) y sus facturas/pagos cancelados vinculados."""
     import frappe
@@ -1799,6 +1918,190 @@ def upload_delivery_note_payment_proof(delivery_note: str, file_name: str, file_
 
 
 @whitelist()
+def attach_payment_proof_to_delivery_notes(
+    delivery_notes: str | list[str],
+    file_name: str,
+    file_data_base64: str,
+    reference: str = "",
+    notify_whatsapp: int | bool = 1,
+) -> dict:
+    """Adjunta un comprobante/capture único a una o varias Notas de Entrega ya pagadas o con pago parcial,
+    sin revertir facturas ni alterar el inventario.
+    """
+    import base64
+    import os
+    import frappe
+    from frappe.utils import now_datetime
+    from cima_ve.services.delivery_note_service import parse_payment_history
+
+    current_user = frappe.session.user
+    if not current_user or current_user == "Guest":
+        frappe.throw("Debes iniciar sesión para adjuntar comprobantes.", frappe.PermissionError)
+
+    raw_list = json.loads(delivery_notes) if isinstance(delivery_notes, str) else delivery_notes
+    if not isinstance(raw_list, list):
+        frappe.throw("Debes seleccionar al menos una Nota de Entrega.")
+    clean_names: list[str] = []
+    seen: set[str] = set()
+    for item in raw_list:
+        name = str(item or "").strip()
+        if name and name not in seen:
+            seen.add(name)
+            clean_names.append(name)
+    if not clean_names:
+        frappe.throw("Debes seleccionar al menos una Nota de Entrega.")
+
+    docs = []
+    for name in clean_names:
+        dn = frappe.get_doc("Delivery Note", name)
+        if not _can_user_settle_delivery_note(dn, current_user):
+            frappe.throw(
+                f"No tienes permiso para adjuntar comprobantes a la Nota de Entrega {dn.name}.",
+                frappe.PermissionError,
+            )
+        if dn.docstatus != 1 or getattr(dn, "ve_ne_estado", "") not in ("Pagada", "Pago Parcial"):
+            frappe.throw(
+                f"La Nota de Entrega {dn.name} debe estar en estado Pagada o Pago Parcial para adjuntar un comprobante."
+            )
+        docs.append(dn)
+
+    clean_name = os.path.basename((file_name or "comprobante.png").strip()) or "comprobante.png"
+    ext = os.path.splitext(clean_name)[1].lower()
+    if ext not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"}:
+        frappe.throw("Formato no soportado. Sube una imagen (PNG, JPG, WEBP) o PDF.")
+
+    raw_b64 = (file_data_base64 or "").strip()
+    if "," in raw_b64 and raw_b64.startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    if not raw_b64:
+        frappe.throw("El archivo está vacío.")
+
+    try:
+        content = base64.b64decode(raw_b64)
+    except Exception:
+        frappe.throw("No se pudo decodificar el archivo adjunto.")
+
+    if len(content) > 5 * 1024 * 1024:
+        frappe.throw("El comprobante supera el tamaño máximo permitido de 5 MB.")
+
+    clean_ref = (reference or "").strip()
+    attached_at = str(now_datetime())
+    is_admin_or_sysmgr = current_user == "Administrator" or "System Manager" in (frappe.get_roles(current_user) or [])
+
+    if not is_admin_or_sysmgr:
+        frappe.set_user("Administrator")
+    try:
+        file_doc = frappe.get_doc(
+            {
+                "doctype": "File",
+                "file_name": clean_name,
+                "attached_to_doctype": "Delivery Note",
+                "attached_to_name": docs[0].name,
+                "is_private": 1,
+                "content": content,
+            }
+        )
+        file_doc.flags.ignore_permissions = True
+        file_doc.insert(ignore_permissions=True)
+        file_url = file_doc.file_url
+
+        allocations = []
+        results = []
+        total_paid_usd = 0.0
+        total_pending_after = 0.0
+        last_method = ""
+
+        for dn in docs:
+            dn_meta = getattr(dn, "meta", None)
+            if dn_meta and dn_meta.has_field("ve_ne_comprobante_url"):
+                frappe.db.set_value("Delivery Note", dn.name, "ve_ne_comprobante_url", file_url)
+            if clean_ref and dn_meta and dn_meta.has_field("ve_ne_referencia_pago"):
+                frappe.db.set_value("Delivery Note", dn.name, "ve_ne_referencia_pago", clean_ref)
+            if dn_meta and dn_meta.has_field("ve_ne_historial_pagos"):
+                hist = parse_payment_history(getattr(dn, "ve_ne_historial_pagos", "") or "")
+                if hist:
+                    updated_missing = False
+                    for entry in hist:
+                        if not (entry.get("screenshot_url") or "").strip():
+                            entry["screenshot_url"] = file_url
+                            if clean_ref and not (entry.get("reference") or "").strip():
+                                entry["reference"] = clean_ref
+                            updated_missing = True
+                    if not updated_missing:
+                        hist[-1]["screenshot_url"] = file_url
+                        if clean_ref:
+                            hist[-1]["reference"] = clean_ref
+                    frappe.db.set_value(
+                        "Delivery Note",
+                        dn.name,
+                        "ve_ne_historial_pagos",
+                        json.dumps(hist, ensure_ascii=False),
+                    )
+            dn.flags.ignore_permissions = True
+            dn.add_comment(
+                "Comment",
+                f"Comprobante de pago adjuntado por {current_user} el {attached_at}: {file_url}"
+                + (f" | Ref: {clean_ref}" if clean_ref else ""),
+            )
+            paid_amt = float(getattr(dn, "ve_ne_monto_pagado", 0) or getattr(dn, "grand_total", 0) or 0.0)
+            rem_amt = float(getattr(dn, "ve_ne_saldo_pendiente", 0) or 0.0)
+            total_paid_usd += paid_amt
+            total_pending_after += rem_amt
+            if not last_method:
+                last_method = (getattr(dn, "ve_ne_metodo_pago", "") or "").strip()
+            allocations.append(
+                {
+                    "delivery_note": dn.name,
+                    "allocated_amount": round(paid_amt, 2),
+                    "new_estado": getattr(dn, "ve_ne_estado", "") or "Pagada",
+                }
+            )
+            results.append(
+                {
+                    "delivery_note": dn.name,
+                    "ve_ne_estado": getattr(dn, "ve_ne_estado", "") or "Pagada",
+                    "paid_now_bs": float(getattr(dn, "ve_ne_monto_pagado_bs", 0) or 0.0),
+                }
+            )
+    finally:
+        if not is_admin_or_sysmgr:
+            frappe.set_user(current_user)
+
+    should_notify = (
+        bool(int(notify_whatsapp))
+        if isinstance(notify_whatsapp, (int, str)) and str(notify_whatsapp).strip() != ""
+        else bool(notify_whatsapp)
+    )
+    whatsapp_notif = {"whatsapp_sent": False, "chat_id": DEFAULT_WHATSAPP_PAYMENTS_CHAT_ID}
+    if should_notify and docs:
+        try:
+            first_dn = docs[0]
+            whatsapp_notif = send_client_payment_whatsapp_notification(
+                customer=getattr(first_dn, "customer", "") or "",
+                customer_name=getattr(first_dn, "customer_name", None) or getattr(first_dn, "customer", "") or "",
+                payment_amount=round(total_paid_usd, 2),
+                payment_method=last_method or "Comprobante adjunto",
+                reference=clean_ref,
+                registered_by=current_user,
+                allocations=allocations,
+                results=results,
+                total_pending_after=round(total_pending_after, 2),
+                screenshot_url=file_url,
+            )
+        except Exception:
+            frappe.log_error(frappe.get_traceback(), "Cima VE Attach Proof WhatsApp Error")
+
+    return {
+        "ok": True,
+        "file_id": file_doc.name,
+        "file_url": file_url,
+        "file_name": file_doc.file_name,
+        "delivery_notes": [d.name for d in docs],
+        "whatsapp_notification": whatsapp_notif,
+    }
+
+
+@whitelist()
 def mark_delivery_note_paid(
     delivery_note: str,
     payment_method: str,
@@ -1866,6 +2169,11 @@ def register_client_payment(
     clean_customer = (customer or "").strip()
     if not clean_customer:
         frappe.throw("Debes seleccionar un cliente.")
+
+    if not is_cash_payment_method(payment_method) and not (screenshot_url or "").strip():
+        frappe.throw(
+            "Debes adjuntar la foto o captura del comprobante de pago antes de registrar este pago."
+        )
 
     roles = set(frappe.get_roles(current_user) or [])
     is_admin = current_user == "Administrator" or "System Manager" in roles

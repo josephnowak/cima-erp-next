@@ -1600,6 +1600,171 @@ class DeliveryNotePermissionTests(unittest.TestCase):
             with self.assertRaises(_PermErr):
                 pos_api._resolve_effective_seller(requested_seller_user="admin@cima.ve")
 
+    def test_attach_payment_proof_to_multiple_paid_notes_and_require_capture_on_electronic_payment(self) -> None:
+        import base64
+        import sys
+        import types
+        from unittest.mock import Mock, patch
+        from cima_ve.api import delivery_notes as dn_api
+
+        class _FakeMeta:
+            def has_field(self, _name):
+                return True
+
+        class _FakeDN:
+            def __init__(self, name, estado="Pagada", grand_total=100.0):
+                self.name = name
+                self.docstatus = 1
+                self.customer = "CUST-1"
+                self.customer_name = "Cliente Multi"
+                self.grand_total = grand_total
+                self.ve_ne_estado = estado
+                self.ve_ne_monto_pagado = grand_total if estado == "Pagada" else 0.0
+                self.ve_ne_saldo_pendiente = 0.0 if estado == "Pagada" else grand_total
+                self.ve_ne_monto_pagado_bs = 0.0
+                self.ve_ne_metodo_pago = "Zelle"
+                self.ve_ne_historial_pagos = json.dumps([{"amount": grand_total, "method": "Zelle", "screenshot_url": ""}])
+                self.ve_vendedor_usuario = "anahia@cima.ve"
+                self.owner = "anahia@cima.ve"
+                self.meta = _FakeMeta()
+                self.flags = types.SimpleNamespace(ignore_permissions=False)
+                self.comments = []
+
+            def add_comment(self, _ctype, msg):
+                self.comments.append(msg)
+
+        dn1 = _FakeDN("MAT-DN-101", "Pagada", 50.0)
+        dn2 = _FakeDN("MAT-DN-102", "Pagada", 75.0)
+        dn_pending = _FakeDN("MAT-DN-103", "Pendiente", 40.0)
+        docs_map = {d.name: d for d in (dn1, dn2, dn_pending)}
+        set_values = []
+        inserted_files = []
+
+        class _FakeFile:
+            def __init__(self, payload):
+                self.name = "FILE-001"
+                self.file_name = payload["file_name"]
+                self.file_url = f"/private/files/{payload['file_name']}"
+                self.flags = types.SimpleNamespace(ignore_permissions=False)
+
+            def insert(self, ignore_permissions=False):
+                inserted_files.append(self)
+
+        def fake_get_doc(doctype_or_dict, name=None):
+            if isinstance(doctype_or_dict, dict):
+                return _FakeFile(doctype_or_dict)
+            return docs_map[name]
+
+        fake_frappe = types.SimpleNamespace(
+            PermissionError=PermissionError,
+            session=types.SimpleNamespace(user="admin@cima.ve"),
+            get_roles=lambda _u: ["System Manager"],
+            get_doc=fake_get_doc,
+            set_user=Mock(),
+            log_error=Mock(),
+            throw=lambda msg, exc=ValueError: (_ for _ in ()).throw(exc(msg)),
+            db=types.SimpleNamespace(
+                set_value=lambda dt, name, field, val: set_values.append((name, field, val)),
+            ),
+        )
+        fake_utils = types.SimpleNamespace(now_datetime=lambda: "2026-11-30 17:45:00")
+        sample_b64 = base64.b64encode(b"fake-png-bytes").decode("ascii")
+
+        with patch.dict(sys.modules, {"frappe": fake_frappe, "frappe.utils": fake_utils}), \
+             patch.object(dn_api, "send_client_payment_whatsapp_notification", return_value={"whatsapp_sent": True}) as wa_mock:
+            # 1. Attach 1 single screenshot to 2 paid notes at once
+            res = dn_api.attach_payment_proof_to_delivery_notes(
+                delivery_notes=json.dumps(["MAT-DN-101", "MAT-DN-102"]),
+                file_name="pago_semana.png",
+                file_data_base64=sample_b64,
+                reference="Z-778899",
+                notify_whatsapp=1,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["delivery_notes"], ["MAT-DN-101", "MAT-DN-102"])
+            self.assertEqual(len(inserted_files), 1)
+            self.assertIn(("MAT-DN-101", "ve_ne_comprobante_url", "/private/files/pago_semana.png"), set_values)
+            self.assertIn(("MAT-DN-102", "ve_ne_comprobante_url", "/private/files/pago_semana.png"), set_values)
+            self.assertIn(("MAT-DN-101", "ve_ne_referencia_pago", "Z-778899"), set_values)
+            wa_mock.assert_called_once()
+
+            # 2. Cannot attach proof to an unpaid Pendiente note
+            with self.assertRaisesRegex(ValueError, "Pagada o Pago Parcial"):
+                dn_api.attach_payment_proof_to_delivery_notes(
+                    delivery_notes=["MAT-DN-103"],
+                    file_name="pago.png",
+                    file_data_base64=sample_b64,
+                )
+
+            # 3. Electronic payment without screenshot is rejected
+            with self.assertRaisesRegex(ValueError, "captura del comprobante"):
+                dn_api.register_client_payment(
+                    customer="CUST-1",
+                    payment_method="Pago Móvil / Bs",
+                    paid_amount=50,
+                    screenshot_url="",
+                )
+
+    def test_undo_delivery_note_payment_cancels_payment_and_invoice_without_cancelling_note(self) -> None:
+        import sys
+        import types
+        from unittest.mock import Mock, patch
+        from cima_ve.api import delivery_notes as dn_api
+
+        class _FakeMeta:
+            def has_field(self, _name):
+                return True
+
+        pe_doc = types.SimpleNamespace(name="ACC-PAY-001", docstatus=1, flags=types.SimpleNamespace(ignore_permissions=False), cancel=Mock())
+        si_doc = types.SimpleNamespace(name="ACC-SINV-001", docstatus=1, ve_numero_control="", flags=types.SimpleNamespace(ignore_permissions=False), cancel=Mock())
+        db_sets = {}
+        dn_doc = types.SimpleNamespace(
+            name="MAT-DN-201",
+            docstatus=1,
+            grand_total=120.0,
+            ve_ne_estado="Pagada",
+            ve_ne_factura="ACC-SINV-001",
+            ve_ne_monto_pagado=120.0,
+            ve_ne_historial_pagos=json.dumps([{"amount": 120.0, "payment_entry": "ACC-PAY-001"}]),
+            meta=_FakeMeta(),
+            flags=types.SimpleNamespace(ignore_permissions=False),
+            cancel=Mock(),
+            db_set=lambda k, v: db_sets.__setitem__(k, v),
+            add_comment=Mock(),
+        )
+
+        def fake_get_doc(dt, name):
+            if dt == "Delivery Note":
+                return dn_doc
+            if dt == "Sales Invoice":
+                return si_doc
+            if dt == "Payment Entry":
+                return pe_doc
+            raise KeyError(dt)
+
+        fake_frappe = types.SimpleNamespace(
+            only_for=Mock(),
+            session=types.SimpleNamespace(user="admin@cima.ve"),
+            get_doc=fake_get_doc,
+            get_all=lambda dt, **kw: ["ACC-PAY-001"] if dt == "Payment Entry Reference" else [],
+            throw=lambda msg, exc=ValueError: (_ for _ in ()).throw(exc(msg)),
+        )
+        fake_utils = types.SimpleNamespace(now_datetime=lambda: "2026-11-30 17:46:00")
+
+        with patch.dict(sys.modules, {"frappe": fake_frappe, "frappe.utils": fake_utils}):
+            res = dn_api.undo_delivery_note_payment("MAT-DN-201", reason="Faltaba capture")
+
+        fake_frappe.only_for.assert_called_once_with("System Manager")
+        pe_doc.cancel.assert_called_once_with()
+        si_doc.cancel.assert_called_once_with()
+        dn_doc.cancel.assert_not_called()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["ve_ne_estado"], "Pendiente")
+        self.assertEqual(db_sets["ve_ne_estado"], "Pendiente")
+        self.assertEqual(db_sets["ve_ne_factura"], "")
+        self.assertEqual(db_sets["ve_ne_monto_pagado"], 0.0)
+        self.assertEqual(db_sets["ve_ne_saldo_pendiente"], 120.0)
+
 
 if __name__ == "__main__":
     unittest.main()
