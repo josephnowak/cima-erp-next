@@ -181,14 +181,22 @@ class CimaNotasEntrega {
 	}
 
 	applyRoleUi() {
-		const isAdmin = Boolean(this.data?.config?.is_admin);
+		const cfg = this.data?.config || {};
+		const isAdmin = Boolean(cfg.is_admin);
+		const isSharedPos = Boolean(cfg.is_shared_pos);
+		const canFilterSellers = Boolean(cfg.can_filter_sellers || isAdmin);
 		this.wrapper.find("#ne-btn-clients").toggle(isAdmin);
 		this.wrapper.find("#ne-btn-calc-commission").toggle(isAdmin);
-		this.wrapper.find("#ne-seller-filter-wrap").toggle(isAdmin);
+		this.wrapper.find("#ne-seller-filter-wrap").toggle(canFilterSellers);
 		if (isAdmin) {
 			this.wrapper.find("#ne-hero-title").text("Control de Notas de Entrega — Cima Electronic");
 			this.wrapper.find("#ne-hero-subtitle").text(
 				"Seguimiento de despachos pendientes de pago: registra pagos (con método e impuestos) o revierte una nota (solo admin)."
+			);
+		} else if (isSharedPos) {
+			this.wrapper.find("#ne-hero-title").text("Caja Tienda — Notas de Entrega y Pagos");
+			this.wrapper.find("#ne-hero-subtitle").text(
+				"Consulta las notas emitidas, descarga comprobantes y registra abonos o pagos con captura (solo administración puede modificar o revertir notas)."
 			);
 		} else {
 			this.wrapper.find("#ne-hero-title").text("Mis Notas de Entrega");
@@ -210,7 +218,9 @@ class CimaNotasEntrega {
 
 	renderKpis() {
 		const s = this.data?.summary || {};
-		const fx = this.data?.config?.exchange_rate || {};
+		const cfg = this.data?.config || {};
+		const showFinancials = cfg.show_financials !== false;
+		const fx = cfg.exchange_rate || {};
 		const fxRate = Number(fx.adjusted_rate || fx.bcv_rate || 0);
 		const fxCard =
 			fxRate > 0
@@ -220,6 +230,16 @@ class CimaNotasEntrega {
 					<div class="cima-ne-kpi-sub">BCV ${Number(fx.bcv_rate || 0).toFixed(2)} · Binance ${Number(fx.binance_usdt_rate || 0).toFixed(2)}</div>
 				</div>`
 				: "";
+		const commissionCard = showFinancials
+			? `<div class="cima-ne-kpi" style="border-left:3px solid #7c3aed;">
+				<div class="cima-ne-kpi-label">Comisión Vendedor (Filtro)</div>
+				<div class="cima-ne-kpi-val" style="color:#6d28d9;">$${Number(s.filtered_commission || 0).toFixed(2)}</div>
+				<div class="cima-ne-kpi-sub">En $: $${Number(s.filtered_commission_usd || 0).toFixed(2)} · En Bs: ${this.formatBs(s.filtered_commission_bs || 0)}</div>
+			</div>`
+			: "";
+		const marginSub = showFinancials
+			? `<div class="cima-ne-kpi-sub">Margen filtro: $${Number(s.filtered_margin || 0).toFixed(2)}</div>`
+			: `<div class="cima-ne-kpi-sub">En filtro actual</div>`;
 		this.wrapper.find("#ne-kpis").html(`
 			<div class="cima-ne-kpi">
 				<div class="cima-ne-kpi-label">Pendientes por Cobrar</div>
@@ -236,22 +256,20 @@ class CimaNotasEntrega {
 				<div class="cima-ne-kpi-val" style="color:#b91c1c;">$${Number(s.cancelled_total || 0).toFixed(2)}</div>
 				<div class="cima-ne-kpi-sub">${s.cancelled_count || 0} notas anuladas</div>
 			</div>
-			<div class="cima-ne-kpi" style="border-left:3px solid #7c3aed;">
-				<div class="cima-ne-kpi-label">Comisión Vendedor (Filtro)</div>
-				<div class="cima-ne-kpi-val" style="color:#6d28d9;">$${Number(s.filtered_commission || 0).toFixed(2)}</div>
-				<div class="cima-ne-kpi-sub">En $: $${Number(s.filtered_commission_usd || 0).toFixed(2)} · En Bs: ${this.formatBs(s.filtered_commission_bs || 0)}</div>
-			</div>
+			${commissionCard}
 			<div class="cima-ne-kpi">
 				<div class="cima-ne-kpi-label">Total Notas</div>
 				<div class="cima-ne-kpi-val">${s.total_count || 0}</div>
-				<div class="cima-ne-kpi-sub">Margen filtro: $${Number(s.filtered_margin || 0).toFixed(2)}</div>
+				${marginSub}
 			</div>
 			${fxCard}
 		`);
 	}
 
 	renderTable() {
-		const isAdmin = Boolean(this.data?.config?.is_admin);
+		const cfg = this.data?.config || {};
+		const isAdmin = Boolean(cfg.is_admin);
+		const showFinancials = cfg.show_financials !== false;
 		const clients = this.data?.clients || [];
 		const container = this.wrapper.find("#ne-clients-container");
 		if (!clients.length) {
@@ -383,14 +401,17 @@ class CimaNotasEntrega {
 							? `<div class="small text-muted" title="Referencia histórica congelada">${this.formatBs(frozenBs)} <span style="font-size:10px;">(hist.)</span></div>`
 							: "";
 
+						const noteTitleHtml = isAdmin
+							? `<a href="/app/delivery-note/${encodeURIComponent(n.name)}"><strong>${frappe.utils.escape_html(n.name)}</strong></a>`
+							: `<strong>${frappe.utils.escape_html(n.name)}</strong>`;
 						return `
 							<tr>
-								<td><a href="/app/delivery-note/${encodeURIComponent(n.name)}"><strong>${frappe.utils.escape_html(n.name)}</strong></a>${originBadge}</td>
+								<td>${noteTitleHtml}${originBadge}</td>
 								<td>${frappe.utils.escape_html(n.posting_date || "")}${dueHtml}</td>
 								<td>${frappe.utils.escape_html(n.seller_name || n.seller_user || "")}</td>
 								<td class="small">${itemsText}${moreItems}${noteDiscBadge}</td>
 								<td class="text-right font-weight-bold">$${Number(n.total_to_pay || n.amount || 0).toFixed(2)}${histBsHtml}<div class="small text-muted">Resta: $${Number(n.remaining_amount || 0).toFixed(2)}</div></td>
-								<td>${commissionCellHtml}</td>
+								${showFinancials ? `<td>${commissionCellHtml}</td>` : ""}
 								<td><span class="cima-ne-badge ${badgeClass}">${frappe.utils.escape_html(n.ve_ne_estado)}</span></td>
 								<td>${resolutionHtml}</td>
 								<td>${actionsHtml}</td>
@@ -429,7 +450,7 @@ class CimaNotasEntrega {
 										<th>Vendedor</th>
 										<th>Productos</th>
 										<th class="text-right">Monto / Saldo</th>
-										<th>Comisión ($ / Bs)</th>
+										${showFinancials ? `<th>Comisión ($ / Bs)</th>` : ""}
 										<th>Estado</th>
 										<th>Pagos / Factura</th>
 										<th>Acciones</th>

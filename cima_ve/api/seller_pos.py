@@ -10,6 +10,9 @@ from cima_ve.services.seller_pos_service import (
 )
 
 
+SHARED_POS_ROLE = "Cima POS Tablet"
+
+
 def _is_admin_user(user: str) -> bool:
     import frappe
 
@@ -19,6 +22,31 @@ def _is_admin_user(user: str) -> bool:
     if clean == "Administrator":
         return True
     return "System Manager" in (frappe.get_roles(clean) or [])
+
+
+def _is_shared_pos_user(user: str) -> bool:
+    import frappe
+
+    clean = (user or "").strip()
+    if not clean or clean in ("Guest", "Administrator"):
+        return False
+    roles = set(frappe.get_roles(clean) or [])
+    return SHARED_POS_ROLE in roles and "System Manager" not in roles
+
+
+def _get_shared_pos_user_set() -> set[str]:
+    import frappe
+
+    try:
+        rows = frappe.get_all(
+            "Has Role",
+            filters={"parenttype": "User", "role": SHARED_POS_ROLE},
+            pluck="parent",
+            limit_page_length=200,
+        )
+        return {(r or "").strip().lower() for r in (rows or []) if r}
+    except Exception:
+        return set()
 
 
 def _fetch_enabled_sales_persons() -> list[dict]:
@@ -107,11 +135,17 @@ def _resolve_sales_person_for_user(
     return chosen_sp
 
 
-def _get_selectable_sellers(current_user: str, sales_persons: list[dict]) -> list[dict]:
-    """Devuelve lista de usuarios vendedores seleccionables por administradores/caja."""
+def _get_selectable_sellers(
+    current_user: str,
+    sales_persons: list[dict],
+    *,
+    exclude_current: bool = False,
+) -> list[dict]:
+    """Devuelve lista de usuarios vendedores seleccionables por administradores o tablet de caja."""
     import frappe
 
     excluded_users = {"Guest", "Administrator", "integration@api.com"}
+    shared_pos_users = _get_shared_pos_user_set()
     sp_by_user: dict[str, str] = {}
     sp_by_emp: dict[str, str] = {}
     for sp in sales_persons or []:
@@ -163,9 +197,12 @@ def _get_selectable_sellers(current_user: str, sales_persons: list[dict]) -> lis
     options: list[dict] = []
     seen: set[str] = set()
     if current_user and current_user != "Guest":
-        cur_full = frappe.utils.get_fullname(current_user) or current_user
-        options.append(_build_entry(current_user, cur_full))
-        seen.add(current_user.strip().lower())
+        if exclude_current:
+            seen.add(current_user.strip().lower())
+        else:
+            cur_full = frappe.utils.get_fullname(current_user) or current_user
+            options.append(_build_entry(current_user, cur_full))
+            seen.add(current_user.strip().lower())
 
     others: list[dict] = []
     for row in users:
@@ -173,7 +210,7 @@ def _get_selectable_sellers(current_user: str, sales_persons: list[dict]) -> lis
         if not u_name or u_name in excluded_users:
             continue
         key = u_name.lower()
-        if key in seen:
+        if key in seen or key in shared_pos_users:
             continue
         seen.add(key)
         others.append(_build_entry(u_name, row.get("full_name") or u_name))
@@ -189,7 +226,8 @@ def _resolve_effective_seller(
 ) -> tuple[str, str, str]:
     """Resuelve (seller_user, seller_fullname, sales_person).
 
-    Solo Administrator / System Manager puede atribuir documentos a otro vendedor.
+    Administrator / System Manager y usuarios con rol Cima POS Tablet pueden atribuir
+    documentos a otro vendedor. Los usuarios Cima POS Tablet deben elegir explícitamente un vendedor.
     """
     import frappe
 
@@ -200,12 +238,17 @@ def _resolve_effective_seller(
     req_user = (requested_seller_user or "").strip()
     req_sp = (requested_sales_person or "").strip()
     is_admin = _is_admin_user(current_user)
+    is_shared_pos = _is_shared_pos_user(current_user)
+    can_select = is_admin or is_shared_pos
+
+    if is_shared_pos and (not req_user or req_user.lower() == current_user.lower()):
+        frappe.throw("Debes seleccionar el vendedor que realiza la venta antes de emitir la Nota de Entrega.")
 
     target_user = current_user
     if req_user and req_user.lower() != current_user.lower():
-        if not is_admin:
+        if not can_select:
             frappe.throw(
-                "Solo un administrador puede emitir documentos a nombre de otro vendedor.",
+                "Solo un administrador o caja autorizada puede emitir documentos a nombre de otro vendedor.",
                 frappe.PermissionError,
             )
         user_row = frappe.db.get_value(
@@ -216,12 +259,14 @@ def _resolve_effective_seller(
         )
         if not user_row or not int(user_row.get("enabled") or 0):
             frappe.throw(f"El vendedor seleccionado ({req_user}) no existe o está deshabilitado.")
+        if _is_shared_pos_user(user_row["name"]):
+            frappe.throw("No puedes asignar una Nota de Entrega a la cuenta compartida de la tablet; selecciona un vendedor.")
         target_user = user_row["name"]
         seller_name = (user_row.get("full_name") or "").strip() or frappe.utils.get_fullname(target_user) or target_user
     else:
         seller_name = frappe.utils.get_fullname(target_user) or target_user
 
-    if req_sp and not is_admin:
+    if req_sp and not can_select:
         req_sp = ""
 
     resolved_sp = _resolve_sales_person_for_user(target_user, sales_person=req_sp)
@@ -264,11 +309,17 @@ def get_seller_bootstrap() -> dict:
     current_user = frappe.session.user
     current_user_fullname = frappe.utils.get_fullname(current_user) or current_user
     is_admin = _is_admin_user(current_user)
+    is_shared_pos = _is_shared_pos_user(current_user)
+    can_select_seller = is_admin or is_shared_pos
 
     sales_persons = _fetch_enabled_sales_persons()
     sales_person_names = [sp["name"] for sp in sales_persons]
     default_sales_person = _resolve_sales_person_for_user(current_user, sales_persons=sales_persons)
-    seller_options = _get_selectable_sellers(current_user, sales_persons) if is_admin else []
+    seller_options = (
+        _get_selectable_sellers(current_user, sales_persons, exclude_current=is_shared_pos)
+        if can_select_seller
+        else []
+    )
 
     sales_channels: list[str] = []
     si_meta = frappe.get_meta("Sales Invoice")
@@ -317,6 +368,9 @@ def get_seller_bootstrap() -> dict:
         "current_user": current_user,
         "current_user_fullname": current_user_fullname,
         "is_admin": is_admin,
+        "is_shared_pos": is_shared_pos,
+        "can_select_seller": can_select_seller,
+        "require_seller_selection": is_shared_pos,
         "seller_options": seller_options,
         "default_price_list": preferred_pl,
         "price_lists": price_lists,

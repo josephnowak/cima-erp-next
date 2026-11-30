@@ -107,6 +107,25 @@ class CimaSellerPortal {
 		);
 	}
 
+	canSelectSeller() {
+		return Boolean(
+			this.isAdmin() ||
+			(this.state.bootstrap && this.state.bootstrap.can_select_seller)
+		);
+	}
+
+	requiresSellerSelection() {
+		return Boolean(this.state.bootstrap && this.state.bootstrap.require_seller_selection);
+	}
+
+	updateEmitButtonState() {
+		const missingSeller = this.requiresSellerSelection() && !this.state.selectedSellerUser;
+		this.wrapper.find("#cima-btn-emit").prop(
+			"disabled",
+			!this.state.selectedCustomer || !this.state.cart.length || !this.state.dueDate || missingSeller
+		);
+	}
+
 	syncAdminVisibility() {
 		this.wrapper.find("[data-admin-only='1']").toggle(this.isAdmin());
 	}
@@ -194,8 +213,8 @@ class CimaSellerPortal {
 								</button>
 							</div>
 							<div id="cima-logged-seller-badge" class="text-muted small mb-2"></div>
-							<div id="cima-admin-seller-box" class="form-group mt-1 mb-2" data-admin-only="1" style="display: none;">
-								<label class="control-label" for="cima-seller-select">Vendedor asignado (Caja / Admin)</label>
+							<div id="cima-admin-seller-box" class="form-group mt-1 mb-2" style="display: none;">
+								<label class="control-label" for="cima-seller-select" id="cima-seller-select-label">Vendedor asignado (Caja / Admin)</label>
 								<select id="cima-seller-select" class="form-control"></select>
 							</div>
 
@@ -405,9 +424,16 @@ class CimaSellerPortal {
 			const fullVal = (opt.attr("data-fullname") || userVal).trim();
 			this.state.selectedSellerUser = userVal;
 			this.state.selectedSalesPerson = spVal;
-			this.wrapper.find("#cima-logged-seller-badge").html(
-				`Vendedor asignado: <strong>${frappe.utils.escape_html(fullVal)}</strong>`
-			);
+			if (!userVal && this.requiresSellerSelection()) {
+				this.wrapper.find("#cima-logged-seller-badge").html(
+					`<span style="color:#b45309;font-weight:600;">Selecciona el vendedor antes de emitir</span>`
+				);
+			} else {
+				this.wrapper.find("#cima-logged-seller-badge").html(
+					`Vendedor asignado: <strong>${frappe.utils.escape_html(fullVal)}</strong>`
+				);
+			}
+			this.updateEmitButtonState();
 		});
 
 		root.on("change", "#cima-sales-channel", (e) => {
@@ -420,10 +446,7 @@ class CimaSellerPortal {
 
 		root.on("change input", "#cima-due-date", (e) => {
 			this.state.dueDate = ($(e.target).val() || "").trim();
-			this.wrapper.find("#cima-btn-emit").prop(
-				"disabled",
-				!this.state.selectedCustomer || !this.state.cart.length || !this.state.dueDate
-			);
+			this.updateEmitButtonState();
 		});
 
 		root.on("change", "#cima-enable-discount", (e) => {
@@ -577,11 +600,15 @@ class CimaSellerPortal {
 				const sellerOptions = Array.isArray(r.message.seller_options) ? r.message.seller_options : [];
 				const currentUser = r.message.current_user || frappe.session.user || "";
 				const sellerFull = r.message.current_user_fullname || frappe.session.user_fullname || currentUser;
-				this.state.selectedSellerUser = currentUser;
-				this.state.selectedSalesPerson = r.message.default_sales_person || "";
+				const mustSelectSeller = this.requiresSellerSelection();
+				this.state.selectedSellerUser = mustSelectSeller ? "" : currentUser;
+				this.state.selectedSalesPerson = mustSelectSeller ? "" : (r.message.default_sales_person || "");
 
-				if (this.isAdmin() && sellerOptions.length) {
-					const optsHtml = sellerOptions
+				if (this.canSelectSeller() && sellerOptions.length) {
+					const placeholderOpt = mustSelectSeller
+						? `<option value="">-- Selecciona el vendedor --</option>`
+						: "";
+					const optsHtml = placeholderOpt + sellerOptions
 						.map((s) => {
 							const sUser = s.user || "";
 							const sFull = s.fullname || sUser;
@@ -592,13 +619,24 @@ class CimaSellerPortal {
 							return `<option value="${frappe.utils.escape_html(sUser)}" data-sales-person="${frappe.utils.escape_html(sSp)}" data-fullname="${frappe.utils.escape_html(sFull)}">${frappe.utils.escape_html(sFull)}${frappe.utils.escape_html(suffix)}</option>`;
 						})
 						.join("");
-					this.wrapper.find("#cima-seller-select").html(optsHtml).val(currentUser);
-					this.wrapper.find("#cima-admin-seller-box").show();
-					const selOpt = this.wrapper.find("#cima-seller-select option:selected");
-					this.state.selectedSalesPerson = (selOpt.attr("data-sales-person") || r.message.default_sales_person || "").trim();
-					this.wrapper.find("#cima-logged-seller-badge").html(
-						`Vendedor asignado: <strong>${frappe.utils.escape_html(sellerFull)}</strong>`
+					this.wrapper.find("#cima-seller-select-label").html(
+						mustSelectSeller
+							? `Vendedor que realiza la venta <span style="color:#dc2626;">*</span>`
+							: "Vendedor asignado (Caja / Admin)"
 					);
+					this.wrapper.find("#cima-seller-select").html(optsHtml).val(mustSelectSeller ? "" : currentUser);
+					this.wrapper.find("#cima-admin-seller-box").show();
+					if (mustSelectSeller) {
+						this.wrapper.find("#cima-logged-seller-badge").html(
+							`<span style="color:#b45309;font-weight:600;">Selecciona el vendedor antes de emitir</span>`
+						);
+					} else {
+						const selOpt = this.wrapper.find("#cima-seller-select option:selected");
+						this.state.selectedSalesPerson = (selOpt.attr("data-sales-person") || r.message.default_sales_person || "").trim();
+						this.wrapper.find("#cima-logged-seller-badge").html(
+							`Vendedor asignado: <strong>${frappe.utils.escape_html(sellerFull)}</strong>`
+						);
+					}
 				} else {
 					this.wrapper.find("#cima-admin-seller-box").hide();
 					this.wrapper.find("#cima-logged-seller-badge").html(
@@ -949,7 +987,7 @@ class CimaSellerPortal {
 
 		this.updateSummaryFromCart(summaryOverride);
 
-		emitBtn.prop("disabled", !this.state.selectedCustomer || !this.state.cart.length || !this.state.dueDate);
+		this.updateEmitButtonState();
 	}
 
 	computeGlobalDiscounts(base) {
@@ -1173,6 +1211,11 @@ class CimaSellerPortal {
 			this.wrapper.find("#cima-due-date").focus();
 			return;
 		}
+		if (this.requiresSellerSelection() && !this.state.selectedSellerUser) {
+			frappe.msgprint("Selecciona el vendedor que realiza esta venta antes de emitir la Nota de Entrega.");
+			this.wrapper.find("#cima-seller-select").focus();
+			return;
+		}
 		this.state.dueDate = dueDate;
 		const btn = this.wrapper.find("#cima-btn-emit");
 		btn.prop("disabled", true).text("Emitiendo Nota de Entrega...");
@@ -1190,7 +1233,7 @@ class CimaSellerPortal {
 			manual_discount_percentage: this.state.manualDiscountEnabled ? Number(this.state.manualDiscountPct || 0) : 0,
 			client_package: this.state.clientPackageDraft ? 1 : 0,
 		};
-		if (this.isAdmin() && this.state.selectedSellerUser) {
+		if (this.canSelectSeller() && this.state.selectedSellerUser) {
 			submitArgs.seller_user = this.state.selectedSellerUser;
 			if (this.state.selectedSalesPerson) {
 				submitArgs.sales_person = this.state.selectedSalesPerson;
@@ -1213,6 +1256,14 @@ class CimaSellerPortal {
 					this.wrapper.find("#cima-enable-discount").prop("checked", false);
 					this.wrapper.find("#cima-discount-pct").val("0");
 					this.wrapper.find("#cima-manual-discount-box").hide();
+					if (this.requiresSellerSelection()) {
+						this.state.selectedSellerUser = "";
+						this.state.selectedSalesPerson = "";
+						this.wrapper.find("#cima-seller-select").val("");
+						this.wrapper.find("#cima-logged-seller-badge").html(
+							`<span style="color:#b45309;font-weight:600;">Selecciona el vendedor antes de emitir</span>`
+						);
+					}
 					this.renderCart();
 					this.renderResultBanner();
 					this.loadInventory(true);

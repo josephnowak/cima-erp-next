@@ -1034,6 +1034,10 @@ def _get_delivery_notes(
         frappe.throw("Debes iniciar sesión para ver Notas de Entrega.", frappe.PermissionError)
 
     is_admin = "System Manager" in frappe.get_roles(current_user)
+    if current_user == "Administrator":
+        is_admin = True
+    is_shared_pos = (not is_admin) and ("Cima POS Tablet" in (frappe.get_roles(current_user) or []))
+    can_view_all = is_admin or is_shared_pos
 
     dn_meta = frappe.get_meta("Delivery Note")
     has_estado = dn_meta.has_field("ve_ne_estado")
@@ -1085,7 +1089,7 @@ def _get_delivery_notes(
     if to_date:
         conditions.append("dn.posting_date <= %(to_date)s")
         params["to_date"] = to_date
-    if not is_admin:
+    if not can_view_all:
         if has_vendedor_user:
             conditions.append("LOWER(COALESCE(NULLIF(dn.ve_vendedor_usuario, ''), dn.owner)) = LOWER(%(current_user)s)")
         else:
@@ -1326,7 +1330,7 @@ def _get_delivery_notes(
         if default_m not in payment_options:
             payment_options.append(default_m)
 
-    if is_admin:
+    if can_view_all:
         sellers = sorted({n.get("seller_user") for n in rows if n.get("seller_user")})
         seller_options = [
             {"user": u, "fullname": seller_names.get(u) or frappe.utils.get_fullname(u) or u}
@@ -1337,8 +1341,52 @@ def _get_delivery_notes(
             {"user": current_user, "fullname": frappe.utils.get_fullname(current_user) or current_user}
         ]
 
+    if is_shared_pos:
+        summarized["commission_by_seller"] = []
+        for key in (
+            "filtered_commission",
+            "filtered_commission_usd",
+            "filtered_commission_bs_usd_equiv",
+            "filtered_commission_bs",
+            "filtered_margin",
+            "filtered_cost",
+            "filtered_paid_commission",
+            "filtered_pending_commission",
+        ):
+            summarized["summary"][key] = 0.0
+        for note in summarized.get("notes") or []:
+            for field in (
+                "cost_total",
+                "margin_amount",
+                "commission_amount",
+                "commission_pct",
+                "commission_usd",
+                "commission_bs_usd_equiv",
+                "commission_bs",
+            ):
+                if field in note:
+                    note[field] = 0.0
+            note["commission_option"] = ""
+        for client in summarized.get("clients") or []:
+            for note in client.get("notes") or []:
+                for field in (
+                    "cost_total",
+                    "margin_amount",
+                    "commission_amount",
+                    "commission_pct",
+                    "commission_usd",
+                    "commission_bs_usd_equiv",
+                    "commission_bs",
+                ):
+                    if field in note:
+                        note[field] = 0.0
+                note["commission_option"] = ""
+
     summarized["config"] = {
         "is_admin": is_admin,
+        "is_shared_pos": is_shared_pos,
+        "can_filter_sellers": can_view_all,
+        "show_financials": not is_shared_pos,
         "current_user": current_user,
         "iva_rate": iva_rate,
         "igtf_rate": igtf_rate,
@@ -1346,8 +1394,8 @@ def _get_delivery_notes(
         "payment_method_currencies": {m: get_payment_method_currency(m) for m in payment_options},
         "sellers": seller_options,
         "exchange_rate": fx_snapshot,
-        "commission_enabled": comm_enabled,
-        "commission_rules": comm_rules,
+        "commission_enabled": comm_enabled and not is_shared_pos,
+        "commission_rules": [] if is_shared_pos else comm_rules,
     }
     return summarized
 
@@ -1673,13 +1721,14 @@ def purge_cancelled_delivery_notes(include_orphan_sales_docs: bool = False) -> d
 
 
 def _can_user_settle_delivery_note(dn, user: str) -> bool:
-    """Admins pueden cobrar cualquier Nota de Entrega; los vendedores solo las suyas."""
+    """Admins y la tablet de caja (Cima POS Tablet) pueden cobrar cualquier Nota de Entrega; vendedores solo las suyas."""
     import frappe
 
     clean_user = (user or "").strip()
     if not clean_user or clean_user == "Guest":
         return False
-    if clean_user == "Administrator" or "System Manager" in frappe.get_roles(clean_user):
+    roles = set(frappe.get_roles(clean_user) or [])
+    if clean_user == "Administrator" or "System Manager" in roles or "Cima POS Tablet" in roles:
         return True
     seller_user = (getattr(dn, "ve_vendedor_usuario", None) or "").strip() or (getattr(dn, "owner", None) or "").strip()
     return bool(seller_user and seller_user.lower() == clean_user.lower())
@@ -1818,8 +1867,10 @@ def register_client_payment(
     if not clean_customer:
         frappe.throw("Debes seleccionar un cliente.")
 
-    is_admin = current_user == "Administrator" or "System Manager" in frappe.get_roles(current_user)
-    client_notes = _get_client_pending_notes(clean_customer, seller if is_admin else "")
+    roles = set(frappe.get_roles(current_user) or [])
+    is_admin = current_user == "Administrator" or "System Manager" in roles
+    is_shared_pos = (not is_admin) and ("Cima POS Tablet" in roles)
+    client_notes = _get_client_pending_notes(clean_customer, seller if (is_admin or is_shared_pos) else "")
 
     try:
         req_amt = float(paid_amount)

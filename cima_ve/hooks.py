@@ -14,6 +14,7 @@ app_include_css = [
 role_home_page = {
     "Sales User": "vendedor",
     "Sales Manager": "vendedor",
+    "Cima POS Tablet": "vendedor",
 }
 
 fixtures = [

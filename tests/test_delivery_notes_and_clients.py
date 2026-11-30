@@ -1512,6 +1512,94 @@ class DeliveryNotePermissionTests(unittest.TestCase):
         self.assertIn("Daniela", sent_wa[0]["message"])
         self.assertIn("Pagada", sent_wa[0]["message"])
 
+    def test_shared_pos_tablet_role_can_switch_sellers_and_register_payments_without_modifying_notes(self) -> None:
+        import sys
+        import types
+        from unittest.mock import patch
+        from cima_ve.api import delivery_notes as dn_api
+        from cima_ve.api import seller_pos as pos_api
+        from cima_ve.overrides import delivery_note_permissions as dn_perms
+
+        roles_by_user = {
+            "tablet@cima.ve": ["Sales User", "Cima POS Tablet"],
+            "anahia@cima.ve": ["Sales User"],
+            "admin@cima.ve": ["System Manager"],
+        }
+        users_db = {
+            "tablet@cima.ve": {"name": "tablet@cima.ve", "enabled": 1, "full_name": "Tablet Tienda"},
+            "anahia@cima.ve": {"name": "anahia@cima.ve", "enabled": 1, "full_name": "Anahia"},
+            "admin@cima.ve": {"name": "admin@cima.ve", "enabled": 1, "full_name": "Alexander"},
+        }
+
+        class _PermErr(Exception):
+            pass
+
+        def fake_throw(msg, exc=ValueError):
+            raise exc(msg)
+
+        def fake_get_all(doctype, **kwargs):
+            if doctype == "Has Role":
+                return ["tablet@cima.ve"]
+            if doctype == "User":
+                return [
+                    {"name": "admin@cima.ve", "full_name": "Alexander"},
+                    {"name": "anahia@cima.ve", "full_name": "Anahia"},
+                    {"name": "tablet@cima.ve", "full_name": "Tablet Tienda"},
+                ]
+            if doctype == "Sales Person":
+                return [{"name": "Anahia", "employee": "", "usuario": "anahia@cima.ve"}]
+            return []
+
+        fake_frappe = types.SimpleNamespace(
+            PermissionError=_PermErr,
+            session=types.SimpleNamespace(user="tablet@cima.ve"),
+            get_roles=lambda u: roles_by_user.get(u, []),
+            get_all=fake_get_all,
+            get_meta=lambda dt: types.SimpleNamespace(has_field=lambda f: f == "usuario"),
+            throw=fake_throw,
+            db=types.SimpleNamespace(
+                escape=lambda v: f"'{v}'",
+                exists=lambda dt, n: dt == "Sales Person" and n == "Anahia",
+                get_value=lambda dt, name, fields, as_dict=False: users_db.get(name) if dt == "User" else None,
+            ),
+            utils=types.SimpleNamespace(get_fullname=lambda u: (users_db.get(u) or {}).get("full_name", u)),
+        )
+
+        with patch.dict(sys.modules, {"frappe": fake_frappe}):
+            # 1. Tablet must explicitly choose a real seller (cannot bill under itself)
+            with self.assertRaises(ValueError):
+                pos_api._resolve_effective_seller(requested_seller_user="")
+            with self.assertRaises(ValueError):
+                pos_api._resolve_effective_seller(requested_seller_user="tablet@cima.ve")
+
+            # 2. Tablet can attribute a Delivery Note to an active seller
+            s_user, s_name, s_sp = pos_api._resolve_effective_seller(requested_seller_user="anahia@cima.ve")
+            self.assertEqual(s_user, "anahia@cima.ve")
+            self.assertEqual(s_name, "Anahia")
+            self.assertEqual(s_sp, "Anahia")
+
+            # 3. Selectable sellers exclude tablet account
+            opts = pos_api._get_selectable_sellers("tablet@cima.ve", [{"name": "Anahia", "usuario": "anahia@cima.ve"}], exclude_current=True)
+            self.assertNotIn("tablet@cima.ve", [o["user"] for o in opts])
+            self.assertIn("anahia@cima.ve", [o["user"] for o in opts])
+
+            # 4. Delivery Note permissions: tablet can read/print to register payments, NEVER write/cancel/delete
+            dn_doc = types.SimpleNamespace(ve_vendedor_usuario="anahia@cima.ve", owner="tablet@cima.ve")
+            self.assertEqual(dn_perms.get_permission_query_conditions("tablet@cima.ve"), "")
+            self.assertTrue(dn_perms.has_permission(dn_doc, "read", "tablet@cima.ve"))
+            self.assertTrue(dn_perms.has_permission(dn_doc, "print", "tablet@cima.ve"))
+            self.assertFalse(dn_perms.has_permission(dn_doc, "write", "tablet@cima.ve"))
+            self.assertFalse(dn_perms.has_permission(dn_doc, "cancel", "tablet@cima.ve"))
+            self.assertFalse(dn_perms.has_permission(dn_doc, "delete", "tablet@cima.ve"))
+
+            # 5. Tablet can upload payment proof / settle any seller's note
+            self.assertTrue(dn_api._can_user_settle_delivery_note(dn_doc, "tablet@cima.ve"))
+
+            # 6. Regular seller still cannot attribute a sale to someone else
+            fake_frappe.session.user = "anahia@cima.ve"
+            with self.assertRaises(_PermErr):
+                pos_api._resolve_effective_seller(requested_seller_user="admin@cima.ve")
+
 
 if __name__ == "__main__":
     unittest.main()
