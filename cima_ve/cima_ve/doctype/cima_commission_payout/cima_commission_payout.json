@@ -1,0 +1,245 @@
+{
+ "actions": [],
+ "autoname": "format:CIMA-COM-{YYYY}-{#####}",
+ "creation": "2026-12-01 16:35:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "payout_type",
+  "status",
+  "seller_user",
+  "seller_name",
+  "column_break_1",
+  "payout_date",
+  "period_from",
+  "period_to",
+  "payment_method",
+  "reference",
+  "amounts_section",
+  "gross_commission_usd",
+  "advances_deducted_usd",
+  "net_paid_usd",
+  "advance_remaining_usd",
+  "column_break_2",
+  "paid_usd_portion",
+  "paid_bs_usd_equiv",
+  "paid_bs_amount",
+  "exchange_rate",
+  "accounting_section",
+  "proof_url",
+  "cima_bill",
+  "journal_entry",
+  "notes",
+  "items_section",
+  "items",
+  "deducted_advances"
+ ],
+ "fields": [
+  {
+   "default": "Liquidación Semanal",
+   "fieldname": "payout_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Tipo de Movimiento",
+   "options": "Liquidación Semanal\nAvance",
+   "reqd": 1
+  },
+  {
+   "default": "Pagada",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Estado",
+   "options": "Pagada\nAnulada",
+   "reqd": 1
+  },
+  {
+   "fieldname": "seller_user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Vendedor (Usuario)",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "seller_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Nombre Vendedor"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Today",
+   "fieldname": "payout_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Fecha de Pago",
+   "reqd": 1
+  },
+  {
+   "fieldname": "period_from",
+   "fieldtype": "Date",
+   "label": "Período Desde"
+  },
+  {
+   "fieldname": "period_to",
+   "fieldtype": "Date",
+   "label": "Período Hasta"
+  },
+  {
+   "fieldname": "payment_method",
+   "fieldtype": "Data",
+   "label": "Método de Pago"
+  },
+  {
+   "fieldname": "reference",
+   "fieldtype": "Data",
+   "label": "Referencia"
+  },
+  {
+   "fieldname": "amounts_section",
+   "fieldtype": "Section Break",
+   "label": "Montos y Conversión"
+  },
+  {
+   "default": "0",
+   "fieldname": "gross_commission_usd",
+   "fieldtype": "Currency",
+   "label": "Comisión Bruta Liquidada (USD)"
+  },
+  {
+   "default": "0",
+   "fieldname": "advances_deducted_usd",
+   "fieldtype": "Currency",
+   "label": "Avances Descontados (USD)"
+  },
+  {
+   "default": "0",
+   "fieldname": "net_paid_usd",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Neto Pagado Hoy (USD)"
+  },
+  {
+   "default": "0",
+   "fieldname": "advance_remaining_usd",
+   "fieldtype": "Currency",
+   "label": "Saldo Avance Por Descontar (USD)"
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "paid_usd_portion",
+   "fieldtype": "Currency",
+   "label": "Porción en USD ($)"
+  },
+  {
+   "default": "0",
+   "fieldname": "paid_bs_usd_equiv",
+   "fieldtype": "Currency",
+   "label": "Porción en Bs (Equiv. USD)"
+  },
+  {
+   "default": "0",
+   "fieldname": "paid_bs_amount",
+   "fieldtype": "Float",
+   "label": "Monto en Bs",
+   "precision": "2"
+  },
+  {
+   "default": "0",
+   "fieldname": "exchange_rate",
+   "fieldtype": "Float",
+   "label": "Tasa Bs/USD",
+   "precision": "4"
+  },
+  {
+   "fieldname": "accounting_section",
+   "fieldtype": "Section Break",
+   "label": "Comprobante e Integración Contable"
+  },
+  {
+   "fieldname": "proof_url",
+   "fieldtype": "Data",
+   "label": "URL Comprobante / Capture"
+  },
+  {
+   "fieldname": "cima_bill",
+   "fieldtype": "Link",
+   "label": "Gasto Cima (Cima Bill)",
+   "options": "Cima Bill"
+  },
+  {
+   "fieldname": "journal_entry",
+   "fieldtype": "Link",
+   "label": "Asiento Contable (Journal Entry)",
+   "options": "Journal Entry"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notas"
+  },
+  {
+   "fieldname": "items_section",
+   "fieldtype": "Section Break",
+   "label": "Notas Liquidadas y Avances Aplicados"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Notas de Entrega Liquidadas",
+   "options": "Cima Commission Payout Item"
+  },
+  {
+   "fieldname": "deducted_advances",
+   "fieldtype": "Table",
+   "label": "Avances Descontados",
+   "options": "Cima Commission Advance Deduction"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-01 16:35:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cima VE",
+ "name": "Cima Commission Payout",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "write": 1
+  },
+  {
+   "create": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Sales Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "payout_date",
+ "sort_order": "DESC",
+ "states": []
+}

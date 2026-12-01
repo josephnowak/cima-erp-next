@@ -128,8 +128,9 @@ class SellerPosServiceTests(unittest.TestCase):
         self.assertEqual(ws_data[0]["shortcuts"][1]["link_to"], "notas-entrega")
         self.assertEqual(ws_data[1]["label"], "Administración Cima")
         self.assertEqual([r["role"] for r in ws_data[1]["roles"]], ["System Manager"])
-        self.assertEqual(len(ws_data[1]["shortcuts"]), 9)
+        self.assertEqual(len(ws_data[1]["shortcuts"]), 10)
         admin_links = [s["link_to"] for s in ws_data[1]["shortcuts"]]
+        self.assertIn("comisiones-cima", admin_links)
         self.assertIn("carga-productos", admin_links)
         self.assertIn("asistente-cima", admin_links)
         self.assertIn("gastos-cima", admin_links)

@@ -1,0 +1,101 @@
+{
+ "actions": [],
+ "creation": "2026-12-01 16:35:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "delivery_note",
+  "customer_name",
+  "posting_date",
+  "paid_date",
+  "sale_amount_usd",
+  "commission_option",
+  "commission_usd_total",
+  "commission_usd_part",
+  "commission_bs_usd_equiv",
+  "commission_bs_amount",
+  "has_client_proof"
+ ],
+ "fields": [
+  {
+   "fieldname": "delivery_note",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Nota de Entrega",
+   "options": "Delivery Note",
+   "reqd": 1
+  },
+  {
+   "fieldname": "customer_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Cliente"
+  },
+  {
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "label": "Fecha Emisión"
+  },
+  {
+   "fieldname": "paid_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Fecha Cobro Real"
+  },
+  {
+   "default": "0",
+   "fieldname": "sale_amount_usd",
+   "fieldtype": "Currency",
+   "label": "Venta Neta (USD)"
+  },
+  {
+   "fieldname": "commission_option",
+   "fieldtype": "Data",
+   "label": "Modalidad"
+  },
+  {
+   "default": "0",
+   "fieldname": "commission_usd_total",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Comisión Total (USD)"
+  },
+  {
+   "default": "0",
+   "fieldname": "commission_usd_part",
+   "fieldtype": "Currency",
+   "label": "Porción USD ($)"
+  },
+  {
+   "default": "0",
+   "fieldname": "commission_bs_usd_equiv",
+   "fieldtype": "Currency",
+   "label": "Porción Bs (Equiv. USD)"
+  },
+  {
+   "default": "0",
+   "fieldname": "commission_bs_amount",
+   "fieldtype": "Float",
+   "label": "Monto Bs",
+   "precision": "2"
+  },
+  {
+   "default": "0",
+   "fieldname": "has_client_proof",
+   "fieldtype": "Check",
+   "label": "Capture Cliente Verificado"
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-01 16:35:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cima VE",
+ "name": "Cima Commission Payout Item",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -1,0 +1,139 @@
+.cima-com-shell {
+	max-width: 1360px;
+	margin: 0 auto;
+	padding: 12px 6px 36px;
+	color: var(--cima-text, #1c2532);
+}
+
+.cima-com-hero {
+	background: linear-gradient(125deg, #1c2532 0%, #162a36 58%, #119689 100%);
+	color: #fff;
+	border-radius: 16px;
+	padding: 20px 24px;
+	margin-bottom: 18px;
+	border-bottom: 4px solid #06c686;
+	box-shadow: 0 12px 28px rgba(28, 37, 50, 0.18);
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 14px;
+}
+
+.cima-com-hero h2 {
+	margin: 0 0 4px;
+	font-size: 20px;
+	font-weight: 700;
+	color: #fff;
+}
+
+.cima-com-hero p {
+	margin: 0;
+	font-size: 13px;
+	color: #cbd5e1;
+}
+
+.cima-com-kpis {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+	gap: 12px;
+	margin-bottom: 16px;
+}
+
+.cima-com-kpi {
+	background: var(--cima-surface, #fff);
+	border: 1px solid var(--cima-border, #d9e6e5);
+	border-left: 4px solid #00ada4;
+	border-radius: 12px;
+	padding: 14px 16px;
+	box-shadow: 0 2px 8px rgba(28, 37, 50, 0.04);
+}
+
+.cima-com-kpi-label {
+	font-size: 11px;
+	font-weight: 700;
+	text-transform: uppercase;
+	color: var(--cima-text-muted, #5c6b73);
+}
+
+.cima-com-kpi-val {
+	font-size: 22px;
+	font-weight: 800;
+	margin-top: 4px;
+}
+
+.cima-com-kpi-sub {
+	font-size: 12px;
+	color: var(--cima-text-muted, #5c6b73);
+	margin-top: 2px;
+}
+
+.cima-com-card {
+	background: var(--cima-surface, #fff);
+	border: 1px solid var(--cima-border, #d9e6e5);
+	border-radius: 14px;
+	padding: 16px;
+	margin-bottom: 16px;
+	box-shadow: 0 3px 12px rgba(28, 37, 50, 0.05);
+}
+
+.cima-com-filters {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 10px;
+	align-items: end;
+}
+
+.cima-com-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-bottom: 14px;
+}
+
+.cima-com-tab {
+	padding: 8px 16px;
+	border-radius: 999px;
+	border: 1px solid var(--cima-border, #cbd5e1);
+	background: var(--cima-surface, #fff);
+	color: var(--cima-text, #1c2532);
+	font-weight: 600;
+	font-size: 13px;
+	cursor: pointer;
+}
+
+.cima-com-tab.active {
+	background: linear-gradient(135deg, #1c2532 0%, #119689 100%);
+	color: #fff;
+	border-color: #119689;
+}
+
+.cima-com-badge-ok {
+	display: inline-block;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: #dcfce7;
+	color: #166534;
+	font-size: 11px;
+	font-weight: 700;
+}
+
+.cima-com-badge-warn {
+	display: inline-block;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: #fef3c7;
+	color: #92400e;
+	font-size: 11px;
+	font-weight: 700;
+}
+
+.cima-com-badge-adv {
+	display: inline-block;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: #ede9fe;
+	color: #5b21b6;
+	font-size: 11px;
+	font-weight: 700;
+}
