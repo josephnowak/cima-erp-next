@@ -90,6 +90,7 @@ def classify_commission_notes(
     to_date: str = "",
     include_prior_unsettled: bool = True,
     fallback_bs_rate: float = 0.0,
+    bcv_rate: float = 0.0,
 ) -> dict:
     """Clasifica Notas de Entrega activas en:
     - payable_by_seller: notas Pagadas al 100% cuya comisión aún no ha sido liquidada al vendedor.
@@ -153,6 +154,7 @@ def classify_commission_notes(
                 if not (include_prior_unsettled and is_prior):
                     continue
 
+            bcv_bs_amt = round(split["commission_bs_usd_equiv"] * bcv_rate, 2) if bcv_rate > 0 else split["commission_bs"]
             row = {
                 "delivery_note": dn_name,
                 "customer": n.get("customer") or "",
@@ -169,7 +171,8 @@ def classify_commission_notes(
                 "commission_usd_total": comm_total,
                 "commission_usd_part": split["commission_usd"],
                 "commission_bs_usd_equiv": split["commission_bs_usd_equiv"],
-                "commission_bs_amount": split["commission_bs"],
+                "commission_bs_amount": bcv_bs_amt,
+                "commission_bs_bcv_amount": bcv_bs_amt,
                 "payment_method": n.get("ve_ne_metodo_pago") or "",
                 "has_client_proof": has_proof,
                 "client_proof_url": (n.get("ve_ne_comprobante_url") or "").strip(),
@@ -188,6 +191,7 @@ def classify_commission_notes(
                     "commission_usd_part": 0.0,
                     "commission_bs_usd_equiv": 0.0,
                     "commission_bs_amount": 0.0,
+                    "commission_bs_bcv_amount": 0.0,
                     "open_advances_usd": 0.0,
                     "suggested_net_usd": 0.0,
                 },
@@ -200,7 +204,8 @@ def classify_commission_notes(
             bucket["gross_commission_usd"] += comm_total
             bucket["commission_usd_part"] += split["commission_usd"]
             bucket["commission_bs_usd_equiv"] += split["commission_bs_usd_equiv"]
-            bucket["commission_bs_amount"] += split["commission_bs"]
+            bucket["commission_bs_amount"] += bcv_bs_amt
+            bucket["commission_bs_bcv_amount"] += bcv_bs_amt
         else:
             # Pendiente o Pago Parcial -> Futura (no exigible aún)
             ratio_paid = min(max(paid_amount / total_to_pay, 0.0), 1.0) if total_to_pay > 0 else 0.0
@@ -255,6 +260,7 @@ def classify_commission_notes(
         b["commission_usd_part"] = round(b["commission_usd_part"], 2)
         b["commission_bs_usd_equiv"] = round(b["commission_bs_usd_equiv"], 2)
         b["commission_bs_amount"] = round(b["commission_bs_amount"], 2)
+        b["commission_bs_bcv_amount"] = round(b["commission_bs_bcv_amount"], 2)
         b["open_advances_usd"] = open_adv
         b["suggested_net_usd"] = round(max(b["gross_commission_usd"] - open_adv, 0.0), 2)
         b["notes"].sort(key=lambda r: (r["paid_date"], r["delivery_note"]))
@@ -638,6 +644,9 @@ def build_commission_receipt_html(payout: dict) -> str:
     int_deducted = float(payout.get("internal_purchases_deducted_usd") or 0.0)
     net = float(payout.get("net_paid_usd") or 0.0)
     bs_amt = float(payout.get("paid_bs_amount") or 0.0)
+    usd_part_p = float(payout.get("paid_usd_portion") or 0.0)
+    bs_usd_eq_p = float(payout.get("paid_bs_usd_equiv") or 0.0)
+    ex_rate_p = float(payout.get("exchange_rate") or 0.0)
 
     items = payout.get("items") or []
     items_rows = "".join(
@@ -678,7 +687,18 @@ def build_commission_receipt_html(payout: dict) -> str:
     )
     int_section = f"<div style='margin-top:12px;font-size:12px;'><strong>Compras internas al mayor compensadas:</strong><ul>{int_rows}</ul></div>" if int_rows else ""
 
-    bs_line = f"<div><strong>Equivalente / Porción en Bs:</strong> Bs. {bs_amt:,.2f}</div>" if bs_amt > 0 else ""
+    split_lines = ""
+    if usd_part_p > 0 or bs_usd_eq_p > 0:
+        parts = []
+        if usd_part_p > 0:
+            parts.append(f"En Divisa ($): <strong>${usd_part_p:.2f}</strong>")
+        if bs_usd_eq_p > 0:
+            rate_txt = f" @ BCV Bs. {ex_rate_p:,.2f}" if ex_rate_p > 0 else " a tasa BCV"
+            bs_txt = f" (Bs. {bs_amt:,.2f}{rate_txt})" if bs_amt > 0 else " a tasa BCV"
+            parts.append(f"A Tasa BCV: <strong>${bs_usd_eq_p:.2f}</strong>{bs_txt}")
+        split_lines = f"<div style='font-size:12.5px;margin-top:6px;color:#334155;'>Desglose por moneda: {' · '.join(parts)}</div>"
+    elif bs_amt > 0:
+        split_lines = f"<div><strong>Equivalente / Porción en Bs (BCV):</strong> Bs. {bs_amt:,.2f}</div>"
     cat_line = f"<br><strong>Concepto:</strong> {adv_cat}" if adv_cat else ""
 
     return f"""<!DOCTYPE html>
@@ -701,7 +721,7 @@ def build_commission_receipt_html(payout: dict) -> str:
     {"<div><strong>Avances en efectivo descontados:</strong> -$" + f"{deducted:.2f}</div>" if deducted > 0 else ""}
     {"<div><strong>Compras internas al mayor descontadas:</strong> -$" + f"{int_deducted:.2f}</div>" if int_deducted > 0 else ""}
     <div style="font-size:17px;font-weight:800;color:#065f46;margin-top:4px;">Neto transferido al vendedor: ${net:.2f}</div>
-    {bs_line}
+    {split_lines}
   </div>
 </body>
 </html>"""

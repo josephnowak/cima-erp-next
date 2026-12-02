@@ -274,11 +274,16 @@ class CommissionsServiceTests(unittest.TestCase):
                 "advances_deducted_usd": 15.0,
                 "internal_purchases_deducted_usd": 3.6,
                 "net_paid_usd": 66.4,
+                "paid_usd_portion": 20.0,
+                "paid_bs_usd_equiv": 65.0,
+                "paid_bs_amount": 60585.62,
+                "exchange_rate": 932.0864,
                 "deducted_internal_notes": [{"delivery_note": "MAT-DN-2026-00024", "posting_date": "2026-11-25", "applied_amount_usd": 3.6}],
             }
         )
         self.assertIn("Compras internas al mayor compensadas", html_out)
         self.assertIn("MAT-DN-2026-00024", html_out)
+        self.assertIn("A Tasa BCV", html_out)
         self.assertIn("$66.40", html_out)
 
 

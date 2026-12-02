@@ -1567,6 +1567,49 @@ def sync_pending_delivery_note_balances() -> dict:
 
 
 @whitelist()
+def update_delivery_note_payment_method(delivery_note: str, payment_method: str) -> dict:
+    """Permite a administración corregir el método de pago registrado en una Nota de Entrega ya pagada."""
+    import frappe
+    from cima_ve.services.delivery_note_service import parse_payment_history
+
+    frappe.only_for("System Manager")
+
+    dn_name = (delivery_note or "").strip()
+    new_method = (payment_method or "").strip()
+    if not dn_name or not new_method:
+        frappe.throw("Debes indicar la Nota de Entrega y el método de pago.")
+    dn = frappe.get_doc("Delivery Note", dn_name)
+    old_method = (getattr(dn, "ve_ne_metodo_pago", "") or "").strip()
+
+    updates: dict = {"ve_ne_metodo_pago": new_method}
+    if dn.meta.has_field("ve_ne_historial_pagos"):
+        hist = parse_payment_history(getattr(dn, "ve_ne_historial_pagos", "") or "")
+        for h in hist:
+            if not old_method or (h.get("method") or "").strip() == old_method:
+                h["method"] = new_method
+        if hist:
+            updates["ve_ne_historial_pagos"] = json.dumps(hist, ensure_ascii=False)
+    frappe.db.set_value("Delivery Note", dn_name, updates, update_modified=False)
+
+    if frappe.db.table_exists("Cima Payment Receipt Allocation"):
+        parents = frappe.db.sql(
+            "SELECT DISTINCT parent FROM `tabCima Payment Receipt Allocation` WHERE delivery_note = %(dn)s",
+            {"dn": dn_name},
+            as_dict=True,
+        ) or []
+        from cima_ve.services.reconciliation_service import suggest_destination_bank
+
+        sugg_bank = suggest_destination_bank(new_method)
+        for row in parents:
+            rec_updates = {"payment_method": new_method}
+            if sugg_bank:
+                rec_updates["destination_bank"] = sugg_bank
+            frappe.db.set_value("Cima Payment Receipt", row["parent"], rec_updates)
+
+    return {"ok": True, "delivery_note": dn_name, "old_method": old_method, "payment_method": new_method}
+
+
+@whitelist()
 def calculate_seller_commissions(
     status: str = "",
     from_date: str = "",

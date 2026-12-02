@@ -556,7 +556,8 @@ def get_commissions_dashboard(
     dn_data = _get_delivery_notes(status="", seller=(seller or "").strip(), include_items=False)
     all_notes = dn_data.get("notes") or []
     fx = _get_exchange_rate_snapshot()
-    bs_rate = float(fx.get("adjusted_rate") or fx.get("bcv_rate") or 0.0)
+    bcv_rate = float(fx.get("bcv_rate") or 0.0)
+    bs_rate = bcv_rate or float(fx.get("adjusted_rate") or 0.0)
 
     settled_dns = _get_settled_delivery_note_names()
     all_payouts = _get_payout_records(seller=(seller or "").strip())
@@ -575,6 +576,7 @@ def get_commissions_dashboard(
         to_date=to_date,
         include_prior_unsettled=include_prior,
         fallback_bs_rate=bs_rate,
+        bcv_rate=bs_rate,
     )
 
     active_month = (month or str(today())[:7]).strip()[:7]
@@ -636,6 +638,7 @@ def get_commissions_dashboard(
             "total_staff_debt_usd": staff_receivables["totals"]["total_staff_debt_usd"],
             "month": active_month,
             "month_cash_paid_usd": monthly_summary["total_cash_paid_usd"],
+            "bcv_rate": bcv_rate,
             "bs_rate": bs_rate,
         },
         "payable_by_seller": classified["payable_by_seller"],
@@ -702,7 +705,7 @@ def create_commission_payout(
 
     dn_data = _get_delivery_notes(status="", seller=clean_seller, include_items=False)
     fx = _get_exchange_rate_snapshot()
-    bs_rate = float(fx.get("adjusted_rate") or fx.get("bcv_rate") or 0.0)
+    bs_rate = float(fx.get("bcv_rate") or fx.get("adjusted_rate") or 0.0)
     all_payouts = _get_payout_records(seller=clean_seller)
     open_advances = [
         p for p in all_payouts
@@ -717,6 +720,7 @@ def create_commission_payout(
         open_advances,
         include_prior_unsettled=True,
         fallback_bs_rate=bs_rate,
+        bcv_rate=bs_rate,
     )
     seller_bucket = next(
         (b for b in classified["payable_by_seller"] if b["seller_user"].lower() == clean_seller.lower()),
@@ -965,7 +969,7 @@ def create_commission_advance(
         clean_cat = "Adelanto de Comisión"
 
     fx = _get_exchange_rate_snapshot()
-    bs_rate = float(fx.get("adjusted_rate") or fx.get("bcv_rate") or 0.0)
+    bs_rate = float(fx.get("bcv_rate") or fx.get("adjusted_rate") or 0.0)
     is_bs = get_payment_method_currency(clean_method) == "Bs"
     bs_amt = round(amt * bs_rate, 2) if (is_bs and bs_rate > 0) else 0.0
     seller_name = frappe.utils.get_fullname(clean_seller) or clean_seller

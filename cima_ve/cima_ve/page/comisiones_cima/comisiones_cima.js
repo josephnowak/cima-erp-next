@@ -241,9 +241,9 @@ class CimaComisionesPage {
 				<div class="cima-com-kpi-sub">Efectivamente transferido (liquidaciones + avances)</div>
 			</div>
 			<div class="cima-com-kpi">
-				<div class="cima-com-kpi-label">Tasa Referencia Bs/USD</div>
+				<div class="cima-com-kpi-label">Tasa BCV Oficial Hoy</div>
 				<div class="cima-com-kpi-val">${bsRate > 0 ? `Bs. ${bsRate.toFixed(2)}` : "—"}</div>
-				<div class="cima-com-kpi-sub">Usada para conversiones a Bs</div>
+				<div class="cima-com-kpi-sub">Base oficial para pagar comisiones en Bs</div>
 			</div>
 		`);
 	}
@@ -270,19 +270,31 @@ class CimaComisionesPage {
 					? (n.client_proof_url ? `<a href="${frappe.utils.escape_html(n.client_proof_url)}" target="_blank" rel="noopener">📎 Ver capture</a>` : `<span class="cima-com-badge-ok">Efectivo / OK</span>`)
 					: `<span class="cima-com-badge-warn">⚠️ Sin capture</span>`;
 				const priorTag = n.is_prior_unsettled ? ` <span class="label label-default" style="font-size:10px;">Semana ant.</span>` : "";
-				const bsPart = Number(n.commission_bs_amount || 0) > 0 ? `<div class="small text-primary">${this.formatBs(n.commission_bs_amount)}</div>` : "";
+				const usdPart = Number(n.commission_usd_part || 0);
+				const bcvPart = Number(n.commission_bs_usd_equiv || 0);
+				const bcvBs = Number(n.commission_bs_bcv_amount || n.commission_bs_amount || 0);
+				const divisaLine = usdPart > 0.009
+					? `<div class="small" style="color:#16a34a;font-weight:700;">Divisa: $${usdPart.toFixed(2)}</div>`
+					: "";
+				const bcvLine = bcvPart > 0.009
+					? `<div class="small" style="color:#2563eb;font-weight:700;">$${bcvPart.toFixed(2)} a BCV${bcvBs > 0 ? ` <span style="font-weight:400;">(${this.formatBs(bcvBs)})</span>` : ""}</div>`
+					: "";
 				return `
 					<tr>
 						<td><strong>${frappe.utils.escape_html(n.delivery_note)}</strong>${priorTag}</td>
 						<td>${frappe.utils.escape_html(n.customer_name)}</td>
 						<td>${frappe.utils.escape_html(n.paid_date || n.posting_date)}<div class="small text-muted">Emisión: ${frappe.utils.escape_html(n.posting_date || "")}</div></td>
-						<td>${frappe.utils.escape_html(n.commission_option || "")}</td>
+						<td>${frappe.utils.escape_html(n.commission_option || "")}<div class="small text-muted">${frappe.utils.escape_html(n.payment_method || "")}</div></td>
 						<td class="text-right">$${Number(n.sale_amount_usd || 0).toFixed(2)}</td>
-						<td class="text-right"><strong>$${Number(n.commission_usd_total || 0).toFixed(2)}</strong><div class="small text-success">$${Number(n.commission_usd_part || 0).toFixed(2)}</div>${bsPart}</td>
+						<td class="text-right"><strong>$${Number(n.commission_usd_total || 0).toFixed(2)}</strong>${divisaLine}${bcvLine}</td>
 						<td>${proofBadge}</td>
 					</tr>
 				`;
 			}).join("");
+			const bcvRate = Number(this.data?.kpis?.bcv_rate || this.data?.kpis?.bs_rate || 0);
+			const bUsdPart = Number(b.commission_usd_part || 0);
+			const bBcvPart = Number(b.commission_bs_usd_equiv || 0);
+			const bBcvBs = Number(b.commission_bs_bcv_amount || b.commission_bs_amount || 0);
 			return `
 				<div class="cima-com-card" style="border-left:4px solid #16a34a;">
 					<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
@@ -299,7 +311,11 @@ class CimaComisionesPage {
 							<div class="text-right">
 								<div class="small text-muted">Bruto $${Number(b.gross_commission_usd).toFixed(2)} · Neto sugerido</div>
 								<div style="font-size:18px;font-weight:800;color:#15803d;">$${Number(b.suggested_net_usd).toFixed(2)}</div>
-								<div class="small text-muted">En $: $${Number(b.commission_usd_part).toFixed(2)} · En Bs: ${this.formatBs(b.commission_bs_amount)}</div>
+								<div class="small" style="margin-top:2px;">
+									<span style="color:#16a34a;font-weight:700;">En Divisa: $${bUsdPart.toFixed(2)}</span>
+									·
+									<span style="color:#2563eb;font-weight:700;">A Tasa BCV: $${bBcvPart.toFixed(2)}</span>${bBcvBs > 0 ? ` <span class="text-muted">(${this.formatBs(bBcvBs)}${bcvRate > 0 ? ` @ ${bcvRate.toFixed(2)}` : ""})</span>` : ""}
+								</div>
 							</div>
 							<button type="button" class="btn btn-sm btn-success" data-pay-seller="${frappe.utils.escape_html(b.seller_user)}">💳 Pagar Liquidación</button>
 							<button type="button" class="btn btn-sm btn-default" data-advance-seller="${frappe.utils.escape_html(b.seller_user)}">⚡ Avance</button>
@@ -578,11 +594,15 @@ class CimaComisionesPage {
 		const internalNotes = bucket.internal_notes || [];
 		const rowsHtml = notes.map((n) => `
 			<tr>
-				<td class="text-center"><input type="checkbox" data-pay-dn="${frappe.utils.escape_html(n.delivery_note)}" data-pay-comm="${Number(n.commission_usd_total || 0)}" checked /></td>
+				<td class="text-center"><input type="checkbox" data-pay-dn="${frappe.utils.escape_html(n.delivery_note)}" data-pay-comm="${Number(n.commission_usd_total || 0)}" data-pay-usd="${Number(n.commission_usd_part || 0)}" data-pay-bcv="${Number(n.commission_bs_usd_equiv || 0)}" checked /></td>
 				<td><strong>${frappe.utils.escape_html(n.delivery_note)}</strong></td>
 				<td>${frappe.utils.escape_html(n.customer_name)}</td>
 				<td>${frappe.utils.escape_html(n.paid_date || "")}</td>
-				<td class="text-right"><strong>$${Number(n.commission_usd_total || 0).toFixed(2)}</strong></td>
+				<td class="text-right">
+					<strong>$${Number(n.commission_usd_total || 0).toFixed(2)}</strong>
+					${Number(n.commission_usd_part || 0) > 0.009 ? `<div class="small text-success">Divisa: $${Number(n.commission_usd_part).toFixed(2)}</div>` : ""}
+					${Number(n.commission_bs_usd_equiv || 0) > 0.009 ? `<div class="small text-primary">$${Number(n.commission_bs_usd_equiv).toFixed(2)} a BCV</div>` : ""}
+				</td>
 				<td>${n.has_client_proof ? "✅ OK" : "⚠️ Sin capture"}</td>
 			</tr>
 		`).join("");
@@ -718,11 +738,16 @@ class CimaComisionesPage {
 		});
 
 		const refreshSummary = () => {
-			const gross = d.$wrapper.find("[data-pay-dn]:checked").toArray().reduce((acc, el) => acc + Number($(el).attr("data-pay-comm") || 0), 0);
+			const checkedBoxes = d.$wrapper.find("[data-pay-dn]:checked").toArray();
+			const gross = checkedBoxes.reduce((acc, el) => acc + Number($(el).attr("data-pay-comm") || 0), 0);
+			const selUsd = checkedBoxes.reduce((acc, el) => acc + Number($(el).attr("data-pay-usd") || 0), 0);
+			const selBcv = checkedBoxes.reduce((acc, el) => acc + Number($(el).attr("data-pay-bcv") || 0), 0);
+			const bcvRate = Number(this.data?.kpis?.bcv_rate || this.data?.kpis?.bs_rate || 0);
 			const ded = openAdv > 0 ? Math.min(Math.max(Number(d.get_value("advance_deduction") || 0), 0), openAdv, gross) : 0;
 			const intSelectedTotal = d.$wrapper.find("[data-int-dn]:checked").toArray().reduce((acc, el) => acc + Number($(el).attr("data-int-rem") || 0), 0);
 			const intApplied = Math.min(intSelectedTotal, Math.max(gross - ded, 0));
 			const net = Math.max(gross - ded - intApplied, 0);
+			const bcvBsToday = bcvRate > 0 ? selBcv * bcvRate : 0;
 			const cash = this.isCashMethod(d.get_value("payment_method"));
 			d.$wrapper.find("#com-payout-proof-label").html(
 				net > 0.009 && !cash
@@ -733,6 +758,7 @@ class CimaComisionesPage {
 				<div style="background:#ecfdf5;border:1px solid #10b981;border-radius:8px;padding:10px;">
 					<div>
 						Comisión bruta: <strong>$${gross.toFixed(2)}</strong>
+						(<span style="color:#15803d;font-weight:700;">En Divisa: $${selUsd.toFixed(2)}</span> · <span style="color:#1d4ed8;font-weight:700;">A Tasa BCV: $${selBcv.toFixed(2)}</span>${bcvBsToday > 0 ? ` = ${this.formatBs(bcvBsToday)}` : ""})
 						${ded > 0 ? ` · Avances: <strong>-$${ded.toFixed(2)}</strong>` : ""}
 						${intApplied > 0 ? ` · Compras internas: <strong>-$${intApplied.toFixed(2)}</strong>` : ""}
 					</div>
