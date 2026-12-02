@@ -38,6 +38,7 @@ class CimaNotasEntrega {
 					</div>
 					<div class="d-flex" style="gap:8px;flex-wrap:wrap;align-items:center;">
 						<button type="button" class="cima-btn-primary" data-action="go-pos">+ Nueva Nota de Entrega</button>
+						<button type="button" class="cima-btn-ghost" data-action="go-reconciliation" id="ne-btn-reconciliation" style="display:none;">🏦 Conciliación Bancaria</button>
 						<button type="button" class="cima-btn-ghost" data-action="go-commissions" id="ne-btn-commissions" style="display:none;">💰 Comisiones Semanales</button>
 						<button type="button" class="cima-btn-ghost" data-action="calc-commission" id="ne-btn-calc-commission" style="display:none;">Calcular Comisiones</button>
 						<button type="button" class="cima-btn-ghost" data-action="go-clients" id="ne-btn-clients" style="display:none;">Clientes y Consumo</button>
@@ -92,6 +93,7 @@ class CimaNotasEntrega {
 	bindEvents() {
 		const root = this.wrapper;
 		root.on("click", "[data-action='go-pos']", () => frappe.set_route("venta-rapida"));
+		root.on("click", "[data-action='go-reconciliation']", () => frappe.set_route("conciliacion-bancos"));
 		root.on("click", "[data-action='go-commissions']", () => frappe.set_route("comisiones-cima"));
 		root.on("click", "[data-action='calc-commission']", () => this.openCommissionCalculator());
 		root.on("click", "[data-action='go-clients']", () => frappe.set_route("clientes-consumo"));
@@ -206,6 +208,7 @@ class CimaNotasEntrega {
 		const isSharedPos = Boolean(cfg.is_shared_pos);
 		const canFilterSellers = Boolean(cfg.can_filter_sellers || isAdmin);
 		this.wrapper.find("#ne-btn-clients").toggle(isAdmin);
+		this.wrapper.find("#ne-btn-reconciliation").toggle(isAdmin);
 		this.wrapper.find("#ne-btn-commissions").toggle(isAdmin);
 		this.wrapper.find("#ne-btn-calc-commission").toggle(isAdmin);
 		this.wrapper.find("#ne-seller-filter-wrap").toggle(canFilterSellers);
@@ -508,6 +511,70 @@ class CimaNotasEntrega {
 		})}`;
 	}
 
+	getDestinationBanks() {
+		return (
+			this.data?.config?.destination_banks || [
+				"Banfanb",
+				"Bancamiga",
+				"BNC",
+				"Punto de Venta",
+				"Zelle",
+				"Binance USDT",
+				"Mercantil Panamá",
+				"Zinli",
+				"PayPal",
+				"Cashea",
+				"Efectivo USD",
+				"Efectivo Bs",
+			]
+		);
+	}
+
+	suggestDestinationBank(method) {
+		const low = String(method || "").trim().toLowerCase();
+		if (!low) return "";
+		if (low.includes("banfanb")) return "Banfanb";
+		if (low.includes("bancamiga")) return "Bancamiga";
+		if (low.includes("bnc")) return "BNC";
+		if (low.includes("punto") || low.includes("pos")) return "Punto de Venta";
+		if (low.includes("zelle")) return "Zelle";
+		if (low.includes("binance") || low.includes("usdt")) return "Binance USDT";
+		if (low.includes("mercantil") && low.includes("panam")) return "Mercantil Panamá";
+		if (low.includes("zinli")) return "Zinli";
+		if (low.includes("paypal")) return "PayPal";
+		if (low.includes("cashea")) return "Cashea";
+		if (low.includes("efectivo") && (low.includes("bs") || low.includes("bol"))) return "Efectivo Bs";
+		if (low.includes("efectivo") || /\bcash\b/.test(low)) return "Efectivo USD";
+		return "";
+	}
+
+	readFileAsDataUrl(file) {
+		return new Promise((resolve, reject) => {
+			const reader = new FileReader();
+			reader.onload = () => resolve(String(reader.result || ""));
+			reader.onerror = () => reject(new Error("read_error"));
+			reader.readAsDataURL(file);
+		});
+	}
+
+	renderDuplicateWarning(matches) {
+		if (!Array.isArray(matches) || !matches.length) return "";
+		const items = matches
+			.slice(0, 3)
+			.map(
+				(m) =>
+					`<li><strong>${frappe.utils.escape_html(m.name || "")}</strong> · ${frappe.utils.escape_html(m.destination_bank || "")} · ${frappe.utils.escape_html(m.receipt_date || "")} · ${frappe.utils.escape_html(m.customer_name || "")} ($${Number(m.amount_usd || 0).toFixed(2)})</li>`
+			)
+			.join("");
+		return `
+			<div style="background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:8px;padding:8px 10px;font-size:12px;margin-top:6px;">
+				<strong>⚠️ Alerta de referencia duplicada:</strong> Esta referencia ya aparece en otro pago registrado:
+				<ul style="margin:4px 0 0 18px;padding:0;">${items}</ul>
+				<div style="margin-top:4px;">Verifica que no estés cargando el mismo capture dos veces.</div>
+			</div>
+		`;
+	}
+
 	openClientPaymentDialog(client, seller) {
 		const cfg = this.data?.config || {};
 		const fx = cfg.exchange_rate || {};
@@ -516,10 +583,23 @@ class CimaNotasEntrega {
 		const igtfRate = Number(cfg.igtf_rate || 3);
 		const methods = cfg.payment_methods || ["Efectivo USD", "Pago Móvil / Bs", "Zelle", "Binance Pay"];
 		const methodCurrencies = cfg.payment_method_currencies || {};
+		const destinationBanks = this.getDestinationBanks();
 		const pendingNotes = (client.notes || []).filter(
 			(n) => (n.ve_ne_estado === "Pendiente" || n.ve_ne_estado === "Pago Parcial") && Number(n.remaining_amount || 0) > 0.01
 		);
 		const totalPending = Number(client.pending_amount || 0);
+		const todayIso = frappe.datetime.get_today();
+
+		let cachedFile = null;
+		let cachedFileB64 = "";
+		let aiExtracted = false;
+		let origAmtManualOrAi = false;
+		let dupCheckTimer = null;
+
+		const isCashMethod = (method) => {
+			const lower = String(method || "").trim().toLowerCase();
+			return lower.includes("efectivo") || /\bcash\b/.test(lower);
+		};
 
 		const d = new frappe.ui.Dialog({
 			title: `Registrar Pago Cliente — ${client.customer_name || client.customer}`,
@@ -539,6 +619,17 @@ class CimaNotasEntrega {
 					reqd: 1,
 				},
 				{
+					label: "Monto pagado por el cliente ($)",
+					fieldname: "paid_amount",
+					fieldtype: "Float",
+					reqd: 1,
+					default: totalPending,
+				},
+				{
+					fieldtype: "Column Break",
+					fieldname: "cb_top_1",
+				},
+				{
 					label: `Aplica IVA (${ivaRate}%)`,
 					fieldname: "apply_iva",
 					fieldtype: "Check",
@@ -551,26 +642,85 @@ class CimaNotasEntrega {
 					default: 0,
 				},
 				{
-					label: "Monto pagado por el cliente ($)",
-					fieldname: "paid_amount",
-					fieldtype: "Float",
-					reqd: 1,
-					default: totalPending,
-				},
-				{
-					label: "Número de Referencia",
-					fieldname: "reference",
-					fieldtype: "Data",
-					description: "Número de referencia o confirmación del pago (no aplica para efectivo).",
+					fieldtype: "Section Break",
+					fieldname: "sb_capture",
+					label: "Comprobante y Datos para Conciliación Bancaria",
 				},
 				{
 					fieldtype: "HTML",
 					fieldname: "screenshot_box",
 					options: `
-						<div class="form-group" id="ne-screenshot-group">
-							<label class="control-label small" id="ne-screenshot-label">Foto / Captura de Pantalla / Comprobante</label>
+						<div class="form-group" id="ne-screenshot-group" style="margin-bottom:10px;">
+							<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+								<label class="control-label small" id="ne-screenshot-label" style="margin-bottom:4px;">Foto / Captura de Pantalla / Comprobante</label>
+								<button type="button" class="btn btn-xs btn-default" id="ne-btn-reread-ai" style="display:none;">✨ Releer capture con IA</button>
+							</div>
 							<input type="file" id="ne-payment-screenshot" class="form-control input-sm" accept="image/*,.pdf" />
 							<div id="ne-screenshot-preview" class="small text-muted mt-1"></div>
+							<div id="ne-ai-status" class="mt-1"></div>
+						</div>
+					`,
+				},
+				{
+					label: "Banco / Cuenta Receptora (donde cayó el dinero)",
+					fieldname: "destination_bank",
+					fieldtype: "Select",
+					options: ["", ...destinationBanks].join("\n"),
+					default: this.suggestDestinationBank(methods[0]),
+					description: "Cuenta de CIMA donde ingresó el pago (Banfanb, Bancamiga, BNC, Punto de Venta, Zelle, Binance USDT, Mercantil Panamá, Zinli, PayPal, etc.).",
+				},
+				{
+					label: "Fecha real del pago (Capture)",
+					fieldname: "receipt_date",
+					fieldtype: "Date",
+					default: todayIso,
+					reqd: 1,
+				},
+				{
+					label: "Banco Emisor (desde donde pagó el cliente)",
+					fieldname: "sender_bank",
+					fieldtype: "Data",
+					description: "Ej. Banesco, BDV, Mercantil, Provincial, Chase...",
+				},
+				{
+					fieldtype: "Column Break",
+					fieldname: "cb_rec_2",
+				},
+				{
+					label: "Número de Referencia Exacto",
+					fieldname: "reference",
+					fieldtype: "Data",
+					description: "Número de referencia o confirmación del capture (sin espacios).",
+				},
+				{
+					label: "Monto exacto del capture",
+					fieldname: "amount_original",
+					fieldtype: "Float",
+					default: totalPending,
+					description: "Monto exacto reflejado en el comprobante bancario (en Bs o USD según corresponda).",
+				},
+				{
+					label: "Moneda del capture",
+					fieldname: "currency_original",
+					fieldtype: "Select",
+					options: "VES\nUSD",
+					default: (methodCurrencies[methods[0]] || "USD") === "Bs" ? "VES" : "USD",
+				},
+				{
+					fieldtype: "Section Break",
+					fieldname: "sb_verify",
+				},
+				{
+					fieldtype: "HTML",
+					fieldname: "verify_box",
+					options: `
+						<div id="ne-dup-ref-warn"></div>
+						<div id="ne-verify-box" style="background:#fffbeb;border:2px solid #f59e0b;border-radius:10px;padding:10px 12px;margin-top:6px;">
+							<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;font-weight:700;color:#92400e;font-size:12.5px;">
+								<input type="checkbox" id="ne-seller-verified" style="margin-top:2px;transform:scale(1.15);" />
+								<span>Confirmo que revisé y verifiqué contra el capture: el <u>banco receptor</u>, la <u>fecha real del pago</u>, el <u>número de referencia exacto</u> y el <u>monto</u>.</span>
+							</label>
+							<div class="small" style="color:#b45309;margin:4px 0 0 22px;">Control de seguridad obligatorio antes de registrar pagos electrónicos (tanto si los llenó la IA como manualmente).</div>
 						</div>
 					`,
 				},
@@ -590,9 +740,25 @@ class CimaNotasEntrega {
 				const isCash = isCashMethod(values.payment_method);
 				let screenshotUrl = "";
 				const fileInput = d.$wrapper.find("#ne-payment-screenshot")[0];
-				const file = fileInput && fileInput.files && fileInput.files[0];
+				const file = (fileInput && fileInput.files && fileInput.files[0]) || cachedFile;
 				if (!isCash && !file) {
 					frappe.msgprint("Debes adjuntar la foto o captura del comprobante de pago antes de registrar este pago.");
+					return;
+				}
+				const destBank = String(values.destination_bank || "").trim();
+				if (!isCash && !destBank) {
+					frappe.msgprint("Selecciona el Banco / Cuenta Receptora donde ingresó el pago.");
+					return;
+				}
+				const cleanRef = String(values.reference || "").trim();
+				if (!isCash && !cleanRef) {
+					frappe.msgprint("Ingresa el número de referencia o confirmación exacto del comprobante.");
+					return;
+				}
+				const verified = d.$wrapper.find("#ne-seller-verified").is(":checked");
+				if (!isCash && !verified) {
+					frappe.msgprint("Debes marcar la casilla de confirmación de seguridad verificando que banco, fecha, referencia y monto coinciden con el capture.");
+					d.$wrapper.find("#ne-verify-box").css("border-color", "#dc2626");
 					return;
 				}
 				if (file && pendingNotes.length) {
@@ -601,12 +767,7 @@ class CimaNotasEntrega {
 						return;
 					}
 					try {
-						const b64 = await new Promise((resolve, reject) => {
-							const reader = new FileReader();
-							reader.onload = () => resolve(String(reader.result || ""));
-							reader.onerror = () => reject(new Error("read_error"));
-							reader.readAsDataURL(file);
-						});
+						const b64 = cachedFileB64 && cachedFile === file ? cachedFileB64 : await this.readFileAsDataUrl(file);
 						const up = await frappe.call({
 							method: "cima_ve.api.delivery_notes.upload_delivery_note_payment_proof",
 							args: {
@@ -632,9 +793,16 @@ class CimaNotasEntrega {
 						paid_amount: payAmt,
 						apply_iva: values.apply_iva ? 1 : 0,
 						apply_igtf: values.apply_igtf ? 1 : 0,
-						reference: isCash ? "" : values.reference || "",
+						reference: isCash ? "" : cleanRef,
 						screenshot_url: screenshotUrl,
 						seller,
+						destination_bank: destBank || this.suggestDestinationBank(values.payment_method),
+						sender_bank: isCash ? "" : String(values.sender_bank || "").trim(),
+						receipt_date: values.receipt_date || todayIso,
+						amount_original: values.amount_original || "",
+						currency_original: values.currency_original || ((methodCurrencies[values.payment_method] || "USD") === "Bs" ? "VES" : "USD"),
+						ai_extracted: aiExtracted ? 1 : 0,
+						seller_verified: verified || isCash ? 1 : 0,
 					},
 					freeze: true,
 					freeze_message: "Aplicando pago a Notas de Entrega más antiguas...",
@@ -642,8 +810,9 @@ class CimaNotasEntrega {
 						if (r.message && r.message.ok) {
 							d.hide();
 							const cnt = (r.message.allocations || []).length;
+							const recTag = r.message.payment_receipt ? ` · Conciliación: ${r.message.payment_receipt}` : "";
 							frappe.show_alert({
-								message: `Pago de $${Number(r.message.payment_amount).toFixed(2)} aplicado a ${cnt} nota(s) de ${client.customer_name || client.customer}.`,
+								message: `Pago de $${Number(r.message.payment_amount).toFixed(2)} aplicado a ${cnt} nota(s) de ${client.customer_name || client.customer}${recTag}.`,
 								indicator: "green",
 							});
 							this.loadNotes();
@@ -653,21 +822,100 @@ class CimaNotasEntrega {
 			},
 		});
 
-		const isCashMethod = (method) => {
-			const lower = String(method || "").trim().toLowerCase();
-			return lower.includes("efectivo") || /\bcash\b/.test(lower);
+		const checkDupRef = (refVal) => {
+			const clean = String(refVal || "").trim();
+			if (!clean || isCashMethod(d.get_value("payment_method"))) {
+				d.$wrapper.find("#ne-dup-ref-warn").html("");
+				return;
+			}
+			frappe.call({
+				method: "cima_ve.api.reconciliation.check_duplicate_reference",
+				args: { reference: clean },
+				callback: (r) => {
+					const matches = r.message?.matches || [];
+					d.$wrapper.find("#ne-dup-ref-warn").html(this.renderDuplicateWarning(matches));
+				},
+			});
+		};
+
+		const runCaptureAi = async (file, b64) => {
+			if (!file || !b64) return;
+			const statusEl = d.$wrapper.find("#ne-ai-status");
+			statusEl.html(`<div class="small" style="color:#1d4ed8;font-weight:600;">✨ Leyendo capture con IA para pre-llenar banco, fecha, referencia y monto...</div>`);
+			try {
+				const r = await frappe.call({
+					method: "cima_ve.api.reconciliation.extract_payment_capture",
+					args: { file_name: file.name, file_data_base64: b64 },
+				});
+				const res = r.message || {};
+				if (!res.ok) {
+					statusEl.html(
+						`<div class="small" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;color:#475569;">✍️ ${frappe.utils.escape_html(res.message || "Completa los datos del comprobante manualmente y confirma la casilla de seguridad.")}</div>`
+					);
+					return;
+				}
+				const ex = res.extracted || {};
+				aiExtracted = true;
+				if (ex.receipt_date) d.set_value("receipt_date", ex.receipt_date);
+				if (ex.sender_bank) d.set_value("sender_bank", ex.sender_bank);
+				if (ex.destination_bank) d.set_value("destination_bank", ex.destination_bank);
+				if (ex.reference) d.set_value("reference", ex.reference);
+				if (ex.currency_original) d.set_value("currency_original", ex.currency_original);
+				if (Number(ex.amount_original || 0) > 0) {
+					origAmtManualOrAi = true;
+					d.set_value("amount_original", Number(ex.amount_original));
+				}
+				// Force explicit seller review after AI fills fields
+				d.$wrapper.find("#ne-seller-verified").prop("checked", false);
+				const confMap = { high: "Alta", medium: "Media", low: "Baja — revisar con cuidado" };
+				const confLabel = confMap[ex.confidence] || "Media";
+				const notePart = ex.notes ? ` · ${frappe.utils.escape_html(ex.notes)}` : "";
+				statusEl.html(
+					`<div class="small" style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;padding:6px 8px;color:#065f46;">✨ <strong>Datos leídos por IA</strong> (confianza: ${confLabel})${notePart}. Revisa cada campo y marca la casilla de confirmación abajo.</div>`
+				);
+				if (Array.isArray(res.duplicate_matches) && res.duplicate_matches.length) {
+					d.$wrapper.find("#ne-dup-ref-warn").html(this.renderDuplicateWarning(res.duplicate_matches));
+				} else if (ex.reference) {
+					checkDupRef(ex.reference);
+				}
+			} catch (err) {
+				statusEl.html(
+					`<div class="small" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;color:#475569;">✍️ No se pudo consultar la IA. Completa los datos del comprobante manualmente y confírmalos abajo.</div>`
+				);
+			}
+		};
+
+		const syncAmountOriginal = () => {
+			if (origAmtManualOrAi) return;
+			const rawPay = parseFloat(d.get_value("paid_amount"));
+			const payAmt = isNaN(rawPay) ? 0 : rawPay;
+			const curr = d.get_value("currency_original") || "USD";
+			if (curr === "VES" && fxRate > 0) {
+				d.set_value("amount_original", Number((payAmt * fxRate).toFixed(2)));
+			} else {
+				d.set_value("amount_original", Number(payAmt.toFixed(2)));
+			}
 		};
 
 		const toggleProofFields = () => {
 			const method = d.get_value("payment_method");
 			const cash = isCashMethod(method);
 			d.set_df_property("reference", "hidden", cash ? 1 : 0);
+			d.set_df_property("sender_bank", "hidden", cash ? 1 : 0);
 			d.$wrapper.find("#ne-screenshot-group").show();
 			d.$wrapper.find("#ne-screenshot-label").html(
 				cash
 					? `Foto / Captura de Pantalla / Comprobante <span class="text-muted">(Opcional para efectivo)</span>`
-					: `Foto / Captura de Pantalla / Comprobante <span style="color:#dc2626;font-weight:700;">* (Obligatorio)</span>`
+					: `Foto / Captura de Pantalla / Comprobante <span style="color:#dc2626;font-weight:700;">* (Obligatorio — la IA pre-llena los datos)</span>`
 			);
+			d.$wrapper.find("#ne-verify-box").toggle(!cash);
+			const suggested = this.suggestDestinationBank(method);
+			if (suggested) {
+				d.set_value("destination_bank", suggested);
+			}
+			const curr = (methodCurrencies[method] || "USD") === "Bs" ? "VES" : "USD";
+			d.set_value("currency_original", curr);
+			if (!origAmtManualOrAi) syncAmountOriginal();
 		};
 
 		const updatePreview = () => {
@@ -696,13 +944,53 @@ class CimaNotasEntrega {
 		};
 
 		d.fields_dict.payment_method.$input.on("change", () => {
+			origAmtManualOrAi = false;
 			toggleProofFields();
 			updatePreview();
 		});
-		d.fields_dict.paid_amount.$input.on("input change", () => updatePreview());
-		d.$wrapper.on("change", "#ne-payment-screenshot", (e) => {
+		d.fields_dict.paid_amount.$input.on("input change", () => {
+			syncAmountOriginal();
+			updatePreview();
+		});
+		d.fields_dict.currency_original.$input.on("change", () => {
+			origAmtManualOrAi = false;
+			syncAmountOriginal();
+		});
+		d.fields_dict.amount_original.$input.on("input", () => {
+			origAmtManualOrAi = true;
+		});
+		d.fields_dict.reference.$input.on("input blur", () => {
+			clearTimeout(dupCheckTimer);
+			dupCheckTimer = setTimeout(() => checkDupRef(d.get_value("reference")), 450);
+		});
+		d.$wrapper.on("change", "#ne-seller-verified", () => {
+			const ok = d.$wrapper.find("#ne-seller-verified").is(":checked");
+			d.$wrapper.find("#ne-verify-box").css("border-color", ok ? "#16a34a" : "#f59e0b");
+		});
+		d.$wrapper.on("change", "#ne-payment-screenshot", async (e) => {
 			const file = e.target.files && e.target.files[0];
+			cachedFile = file || null;
+			cachedFileB64 = "";
+			aiExtracted = false;
 			d.$wrapper.find("#ne-screenshot-preview").text(file ? `Archivo seleccionado: ${file.name}` : "");
+			d.$wrapper.find("#ne-btn-reread-ai").toggle(Boolean(file));
+			d.$wrapper.find("#ne-ai-status").html("");
+			if (!file) return;
+			if (file.size > 5 * 1024 * 1024) {
+				frappe.msgprint("El comprobante supera el tamaño máximo permitido de 5 MB.");
+				return;
+			}
+			try {
+				cachedFileB64 = await this.readFileAsDataUrl(file);
+				await runCaptureAi(file, cachedFileB64);
+			} catch (err) {
+				d.$wrapper.find("#ne-ai-status").html(`<div class="small text-danger">No se pudo leer el archivo seleccionado.</div>`);
+			}
+		});
+		d.$wrapper.on("click", "#ne-btn-reread-ai", async () => {
+			if (cachedFile && cachedFileB64) {
+				await runCaptureAi(cachedFile, cachedFileB64);
+			}
 		});
 		d.show();
 		toggleProofFields();
@@ -799,6 +1087,14 @@ class CimaNotasEntrega {
 			})
 			.join("");
 
+		const destinationBanks = this.getDestinationBanks();
+		const todayIso = frappe.datetime.get_today();
+		const firstPaid = paidNotes[0] || {};
+		let attachFile = null;
+		let attachFileB64 = "";
+		let attachAiExtracted = false;
+		let attachDupTimer = null;
+
 		const d = new frappe.ui.Dialog({
 			title: `Adjuntar Comprobante de Pago — ${client.customer_name || client.customer}`,
 			size: "large",
@@ -812,7 +1108,7 @@ class CimaNotasEntrega {
 							<button type="button" class="btn btn-xs btn-default" id="ne-attach-select-all">Seleccionar todas</button>
 							<button type="button" class="btn btn-xs btn-default" id="ne-attach-select-none">Limpiar selección</button>
 						</div>
-						<div class="table-responsive" style="max-height:240px;overflow:auto;">
+						<div class="table-responsive" style="max-height:220px;overflow:auto;">
 							<table class="table table-bordered table-condensed table-sm mb-0" style="font-size:12px;">
 								<thead><tr><th style="width:36px;"></th><th>Nota</th><th>Fecha</th><th class="text-right">Pagado</th><th>Estado</th><th>Captura</th></tr></thead>
 								<tbody>${rowsHtml}</tbody>
@@ -821,19 +1117,74 @@ class CimaNotasEntrega {
 					`,
 				},
 				{
-					label: "Referencia de pago (opcional)",
-					fieldname: "reference",
-					fieldtype: "Data",
-					description: "Se guardará en las notas seleccionadas si la indicas.",
-				},
-				{
 					fieldtype: "HTML",
 					fieldname: "file_box",
 					options: `
-						<div class="form-group">
-							<label class="control-label small">Foto / Captura de Pantalla / Comprobante <span style="color:#dc2626;font-weight:700;">*</span></label>
+						<div class="form-group mt-2">
+							<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+								<label class="control-label small" style="margin-bottom:4px;">Foto / Captura de Pantalla / Comprobante <span style="color:#dc2626;font-weight:700;">* (La IA pre-llena los datos)</span></label>
+								<button type="button" class="btn btn-xs btn-default" id="ne-attach-reread-ai" style="display:none;">✨ Releer capture con IA</button>
+							</div>
 							<input type="file" id="ne-attach-proof-file" class="form-control input-sm" accept="image/*,.pdf" />
 							<div id="ne-attach-proof-preview" class="small text-muted mt-1"></div>
+							<div id="ne-attach-ai-status" class="mt-1"></div>
+						</div>
+					`,
+				},
+				{
+					label: "Banco / Cuenta Receptora (donde cayó el dinero)",
+					fieldname: "destination_bank",
+					fieldtype: "Select",
+					options: ["", ...destinationBanks].join("\n"),
+					default: this.suggestDestinationBank(firstPaid.ve_ne_metodo_pago || ""),
+				},
+				{
+					label: "Fecha real del pago (Capture)",
+					fieldname: "receipt_date",
+					fieldtype: "Date",
+					default: todayIso,
+				},
+				{
+					label: "Banco Emisor",
+					fieldname: "sender_bank",
+					fieldtype: "Data",
+				},
+				{
+					fieldtype: "Column Break",
+					fieldname: "cb_attach_1",
+				},
+				{
+					label: "Número de Referencia Exacto",
+					fieldname: "reference",
+					fieldtype: "Data",
+					description: "Se guardará en las notas seleccionadas y en Conciliación Bancaria.",
+				},
+				{
+					label: "Monto exacto del capture",
+					fieldname: "amount_original",
+					fieldtype: "Float",
+				},
+				{
+					label: "Moneda del capture",
+					fieldname: "currency_original",
+					fieldtype: "Select",
+					options: "VES\nUSD",
+					default: "USD",
+				},
+				{
+					fieldtype: "Section Break",
+					fieldname: "sb_attach_verify",
+				},
+				{
+					fieldtype: "HTML",
+					fieldname: "attach_verify_box",
+					options: `
+						<div id="ne-attach-dup-warn"></div>
+						<div id="ne-attach-verify-box" style="background:#fffbeb;border:2px solid #f59e0b;border-radius:10px;padding:10px 12px;margin-top:4px;">
+							<label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;font-weight:700;color:#92400e;font-size:12.5px;">
+								<input type="checkbox" id="ne-attach-verified" style="margin-top:2px;transform:scale(1.15);" />
+								<span>Confirmo que revisé y verifiqué banco receptor, fecha real del pago, referencia exacta y monto contra el capture adjunto.</span>
+							</label>
 						</div>
 					`,
 				},
@@ -856,7 +1207,7 @@ class CimaNotasEntrega {
 					return;
 				}
 				const fileInput = d.$wrapper.find("#ne-attach-proof-file")[0];
-				const file = fileInput && fileInput.files && fileInput.files[0];
+				const file = (fileInput && fileInput.files && fileInput.files[0]) || attachFile;
 				if (!file) {
 					frappe.msgprint("Selecciona la foto o PDF del comprobante de pago.");
 					return;
@@ -865,13 +1216,17 @@ class CimaNotasEntrega {
 					frappe.msgprint("El comprobante supera el tamaño máximo permitido de 5 MB.");
 					return;
 				}
+				if (!String(values.destination_bank || "").trim()) {
+					frappe.msgprint("Selecciona el Banco / Cuenta Receptora donde ingresó el pago.");
+					return;
+				}
+				if (!d.$wrapper.find("#ne-attach-verified").is(":checked")) {
+					frappe.msgprint("Debes confirmar la casilla de seguridad verificando que banco, fecha, referencia y monto coinciden con el capture.");
+					d.$wrapper.find("#ne-attach-verify-box").css("border-color", "#dc2626");
+					return;
+				}
 				try {
-					const b64 = await new Promise((resolve, reject) => {
-						const reader = new FileReader();
-						reader.onload = () => resolve(String(reader.result || ""));
-						reader.onerror = () => reject(new Error("read_error"));
-						reader.readAsDataURL(file);
-					});
+					const b64 = attachFileB64 && attachFile === file ? attachFileB64 : await this.readFileAsDataUrl(file);
 					frappe.call({
 						method: "cima_ve.api.delivery_notes.attach_payment_proof_to_delivery_notes",
 						args: {
@@ -880,14 +1235,22 @@ class CimaNotasEntrega {
 							file_data_base64: b64,
 							reference: values.reference || "",
 							notify_whatsapp: values.notify_whatsapp ? 1 : 0,
+							destination_bank: values.destination_bank || "",
+							sender_bank: values.sender_bank || "",
+							receipt_date: values.receipt_date || todayIso,
+							amount_original: values.amount_original || "",
+							currency_original: values.currency_original || "",
+							ai_extracted: attachAiExtracted ? 1 : 0,
+							seller_verified: 1,
 						},
 						freeze: true,
 						freeze_message: "Subiendo comprobante y vinculando a las notas...",
 						callback: (r) => {
 							if (r.message && r.message.ok) {
 								d.hide();
+								const recTag = r.message.payment_receipt ? ` · Conciliación: ${r.message.payment_receipt}` : "";
 								frappe.show_alert({
-									message: `Comprobante adjuntado a ${selected.length} nota(s) de entrega.`,
+									message: `Comprobante adjuntado a ${selected.length} nota(s) de entrega${recTag}.`,
 									indicator: "green",
 								});
 								this.loadNotes();
@@ -899,12 +1262,91 @@ class CimaNotasEntrega {
 				}
 			},
 		});
+
+		const checkAttachDup = (refVal) => {
+			const clean = String(refVal || "").trim();
+			if (!clean) {
+				d.$wrapper.find("#ne-attach-dup-warn").html("");
+				return;
+			}
+			frappe.call({
+				method: "cima_ve.api.reconciliation.check_duplicate_reference",
+				args: { reference: clean },
+				callback: (r) => {
+					d.$wrapper.find("#ne-attach-dup-warn").html(this.renderDuplicateWarning(r.message?.matches || []));
+				},
+			});
+		};
+
+		const runAttachAi = async (file, b64) => {
+			if (!file || !b64) return;
+			const st = d.$wrapper.find("#ne-attach-ai-status");
+			st.html(`<div class="small" style="color:#1d4ed8;font-weight:600;">✨ Leyendo capture con IA...</div>`);
+			try {
+				const r = await frappe.call({
+					method: "cima_ve.api.reconciliation.extract_payment_capture",
+					args: { file_name: file.name, file_data_base64: b64 },
+				});
+				const res = r.message || {};
+				if (!res.ok) {
+					st.html(`<div class="small" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:6px 8px;color:#475569;">✍️ ${frappe.utils.escape_html(res.message || "Completa los datos manualmente.")}</div>`);
+					return;
+				}
+				const ex = res.extracted || {};
+				attachAiExtracted = true;
+				if (ex.receipt_date) d.set_value("receipt_date", ex.receipt_date);
+				if (ex.sender_bank) d.set_value("sender_bank", ex.sender_bank);
+				if (ex.destination_bank) d.set_value("destination_bank", ex.destination_bank);
+				if (ex.reference) d.set_value("reference", ex.reference);
+				if (ex.currency_original) d.set_value("currency_original", ex.currency_original);
+				if (Number(ex.amount_original || 0) > 0) d.set_value("amount_original", Number(ex.amount_original));
+				d.$wrapper.find("#ne-attach-verified").prop("checked", false);
+				st.html(`<div class="small" style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;padding:6px 8px;color:#065f46;">✨ <strong>Datos leídos por IA.</strong> Revísalos contra el comprobante y marca la confirmación abajo.</div>`);
+				if (Array.isArray(res.duplicate_matches) && res.duplicate_matches.length) {
+					d.$wrapper.find("#ne-attach-dup-warn").html(this.renderDuplicateWarning(res.duplicate_matches));
+				} else if (ex.reference) {
+					checkAttachDup(ex.reference);
+				}
+			} catch (err) {
+				st.html(`<div class="small text-muted">✍️ Completa los datos del comprobante manualmente y confírmalos abajo.</div>`);
+			}
+		};
+
 		d.show();
 		d.$wrapper.on("click", "#ne-attach-select-all", () => d.$wrapper.find("[data-attach-dn]").prop("checked", true));
 		d.$wrapper.on("click", "#ne-attach-select-none", () => d.$wrapper.find("[data-attach-dn]").prop("checked", false));
-		d.$wrapper.on("change", "#ne-attach-proof-file", (e) => {
+		d.fields_dict.reference.$input.on("input blur", () => {
+			clearTimeout(attachDupTimer);
+			attachDupTimer = setTimeout(() => checkAttachDup(d.get_value("reference")), 450);
+		});
+		d.$wrapper.on("change", "#ne-attach-verified", () => {
+			const ok = d.$wrapper.find("#ne-attach-verified").is(":checked");
+			d.$wrapper.find("#ne-attach-verify-box").css("border-color", ok ? "#16a34a" : "#f59e0b");
+		});
+		d.$wrapper.on("change", "#ne-attach-proof-file", async (e) => {
 			const file = e.target.files && e.target.files[0];
+			attachFile = file || null;
+			attachFileB64 = "";
+			attachAiExtracted = false;
 			d.$wrapper.find("#ne-attach-proof-preview").text(file ? `Archivo seleccionado: ${file.name}` : "");
+			d.$wrapper.find("#ne-attach-reread-ai").toggle(Boolean(file));
+			d.$wrapper.find("#ne-attach-ai-status").html("");
+			if (!file) return;
+			if (file.size > 5 * 1024 * 1024) {
+				frappe.msgprint("El comprobante supera el tamaño máximo permitido de 5 MB.");
+				return;
+			}
+			try {
+				attachFileB64 = await this.readFileAsDataUrl(file);
+				await runAttachAi(file, attachFileB64);
+			} catch (err) {
+				d.$wrapper.find("#ne-attach-ai-status").html(`<div class="small text-danger">No se pudo leer el archivo seleccionado.</div>`);
+			}
+		});
+		d.$wrapper.on("click", "#ne-attach-reread-ai", async () => {
+			if (attachFile && attachFileB64) {
+				await runAttachAi(attachFile, attachFileB64);
+			}
 		});
 	}
 

@@ -1382,6 +1382,8 @@ def _get_delivery_notes(
                         note[field] = 0.0
                 note["commission_option"] = ""
 
+    from cima_ve.services.reconciliation_service import DESTINATION_BANKS
+
     summarized["config"] = {
         "is_admin": is_admin,
         "is_shared_pos": is_shared_pos,
@@ -1392,6 +1394,7 @@ def _get_delivery_notes(
         "igtf_rate": igtf_rate,
         "payment_methods": payment_options,
         "payment_method_currencies": {m: get_payment_method_currency(m) for m in payment_options},
+        "destination_banks": list(DESTINATION_BANKS),
         "sellers": seller_options,
         "exchange_rate": fx_snapshot,
         "commission_enabled": comm_enabled and not is_shared_pos,
@@ -1924,6 +1927,13 @@ def attach_payment_proof_to_delivery_notes(
     file_data_base64: str,
     reference: str = "",
     notify_whatsapp: int | bool = 1,
+    destination_bank: str = "",
+    sender_bank: str = "",
+    receipt_date: str = "",
+    amount_original: float | str | None = None,
+    currency_original: str = "",
+    ai_extracted: int | bool = 0,
+    seller_verified: int | bool = 0,
 ) -> dict:
     """Adjunta un comprobante/capture único a una o varias Notas de Entrega ya pagadas o con pago parcial,
     sin revertir facturas ni alterar el inventario.
@@ -2091,12 +2101,51 @@ def attach_payment_proof_to_delivery_notes(
         except Exception:
             frappe.log_error(frappe.get_traceback(), "Cima VE Attach Proof WhatsApp Error")
 
+    payment_receipt_name = ""
+    if docs:
+        try:
+            from cima_ve.api.reconciliation import create_payment_receipt_record
+
+            first_dn = docs[0]
+            fx = _get_exchange_rate_snapshot()
+            bs_rate = float(fx.get("adjusted_rate") or fx.get("bcv_rate") or 0.0)
+            parsed_orig = float(amount_original) if amount_original not in (None, "") else None
+            payment_receipt_name = create_payment_receipt_record(
+                customer=getattr(first_dn, "customer", "") or "",
+                customer_name=getattr(first_dn, "customer_name", None) or getattr(first_dn, "customer", "") or "",
+                seller_user=(getattr(first_dn, "ve_vendedor_usuario", None) or getattr(first_dn, "owner", "") or "").strip(),
+                seller_name=(getattr(first_dn, "ve_vendedor_nombre", None) or getattr(first_dn, "ve_vendedor_usuario", "") or "").strip(),
+                payment_method=last_method or "Comprobante adjunto",
+                destination_bank=destination_bank or (getattr(first_dn, "ve_ne_banco_pago", "") or ""),
+                sender_bank=sender_bank,
+                reference=clean_ref,
+                receipt_date=receipt_date,
+                amount_usd=round(total_paid_usd, 2),
+                amount_original=parsed_orig,
+                currency_original=currency_original,
+                exchange_rate=bs_rate,
+                screenshot_url=file_url,
+                allocations=allocations,
+                results=results,
+                registered_by=current_user,
+                ai_extracted=bool(int(ai_extracted)) if isinstance(ai_extracted, (int, str)) and str(ai_extracted).strip() != "" else bool(ai_extracted),
+                seller_verified=bool(int(seller_verified)) if isinstance(seller_verified, (int, str)) and str(seller_verified).strip() != "" else bool(seller_verified),
+            )
+            if destination_bank:
+                for dn in docs:
+                    if getattr(dn, "meta", None) and dn.meta.has_field("ve_ne_banco_pago"):
+                        frappe.db.set_value("Delivery Note", dn.name, "ve_ne_banco_pago", destination_bank.strip())
+        except Exception:
+            if hasattr(frappe, "log_error") and hasattr(frappe, "get_traceback"):
+                frappe.log_error(frappe.get_traceback(), "Cima VE Attach Proof Receipt Record Error")
+
     return {
         "ok": True,
         "file_id": file_doc.name,
         "file_url": file_url,
         "file_name": file_doc.file_name,
         "delivery_notes": [d.name for d in docs],
+        "payment_receipt": payment_receipt_name,
         "whatsapp_notification": whatsapp_notif,
     }
 
@@ -2158,9 +2207,19 @@ def register_client_payment(
     reference: str = "",
     screenshot_url: str = "",
     seller: str = "",
+    destination_bank: str = "",
+    sender_bank: str = "",
+    receipt_date: str = "",
+    amount_original: float | str | None = None,
+    currency_original: str = "",
+    ai_extracted: int | bool = 0,
+    seller_verified: int | bool = 0,
 ) -> dict:
-    """Registra un pago de cliente y lo distribuye FIFO en sus Notas de Entrega pendientes más antiguas."""
+    """Registra un pago de cliente, lo distribuye FIFO en sus Notas de Entrega pendientes más antiguas
+    y crea un registro único en Cima Payment Receipt para Conciliación Bancaria.
+    """
     import frappe
+    from cima_ve.api.reconciliation import create_payment_receipt_record
 
     current_user = frappe.session.user
     if not current_user or current_user == "Guest":
@@ -2190,6 +2249,7 @@ def register_client_payment(
     except ValueError as exc:
         frappe.throw(str(exc))
 
+    clean_dest_bank = (destination_bank or "").strip()
     results: list[dict] = []
     if not is_admin:
         frappe.set_user("Administrator")
@@ -2206,14 +2266,52 @@ def register_client_payment(
                 paid_amount=alloc["allocated_amount"],
                 screenshot_url=screenshot_url,
             )
+            if clean_dest_bank and dn_doc.meta.has_field("ve_ne_banco_pago"):
+                frappe.db.set_value("Delivery Note", dn_doc.name, "ve_ne_banco_pago", clean_dest_bank)
+            if (reference or "").strip() and dn_doc.meta.has_field("ve_ne_referencia_pago"):
+                frappe.db.set_value("Delivery Note", dn_doc.name, "ve_ne_referencia_pago", (reference or "").strip())
             results.append(res)
     finally:
         if not is_admin:
             frappe.set_user(current_user)
 
     customer_label = clean_customer
+    first_seller_user = current_user
+    first_seller_name = ""
     if client_notes:
         customer_label = str(client_notes[0].get("customer_name") or clean_customer).strip() or clean_customer
+        first_seller_user = str(client_notes[0].get("seller_user") or current_user).strip() or current_user
+        first_seller_name = str(client_notes[0].get("seller_name") or first_seller_user).strip()
+
+    payment_receipt_name = ""
+    try:
+        fx = _get_exchange_rate_snapshot()
+        bs_rate = float(fx.get("adjusted_rate") or fx.get("bcv_rate") or 0.0)
+        parsed_orig = float(amount_original) if amount_original not in (None, "") else None
+        payment_receipt_name = create_payment_receipt_record(
+            customer=clean_customer,
+            customer_name=customer_label,
+            seller_user=first_seller_user,
+            seller_name=first_seller_name,
+            payment_method=payment_method,
+            destination_bank=clean_dest_bank,
+            sender_bank=sender_bank,
+            reference=reference,
+            receipt_date=receipt_date,
+            amount_usd=plan["payment_amount"],
+            amount_original=parsed_orig,
+            currency_original=currency_original,
+            exchange_rate=bs_rate,
+            screenshot_url=screenshot_url,
+            allocations=plan["allocations"],
+            results=results,
+            registered_by=current_user,
+            ai_extracted=bool(int(ai_extracted)) if isinstance(ai_extracted, (int, str)) and str(ai_extracted).strip() != "" else bool(ai_extracted),
+            seller_verified=bool(int(seller_verified)) if isinstance(seller_verified, (int, str)) and str(seller_verified).strip() != "" else bool(seller_verified),
+        )
+    except Exception:
+        if hasattr(frappe, "log_error") and hasattr(frappe, "get_traceback"):
+            frappe.log_error(frappe.get_traceback(), "Cima VE Payment Receipt Record Error")
 
     whatsapp_notif = {"whatsapp_sent": False, "chat_id": DEFAULT_WHATSAPP_PAYMENTS_CHAT_ID}
     try:
@@ -2235,6 +2333,7 @@ def register_client_payment(
     return {
         "ok": True,
         "customer": clean_customer,
+        "payment_receipt": payment_receipt_name,
         "payment_amount": plan["payment_amount"],
         "total_pending_before": plan["total_pending_before"],
         "total_pending_after": plan["total_pending_after"],

@@ -7,7 +7,7 @@ def whitelist(*args, **kwargs):
         import frappe
 
         return frappe.whitelist(*args, **kwargs)
-    except ImportError:
+    except (ImportError, AttributeError):
         def decorator(fn):
             return fn
 

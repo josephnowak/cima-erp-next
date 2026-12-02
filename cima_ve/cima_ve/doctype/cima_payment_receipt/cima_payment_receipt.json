@@ -1,0 +1,256 @@
+{
+ "actions": [],
+ "autoname": "format:ING-{YYYY}-{#####}",
+ "creation": "2026-12-01 17:15:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "status",
+  "destination_bank",
+  "sender_bank",
+  "payment_method",
+  "reference",
+  "column_break_1",
+  "receipt_date",
+  "registered_at",
+  "registered_by",
+  "customer",
+  "customer_name",
+  "seller_user",
+  "seller_name",
+  "amounts_section",
+  "amount_usd",
+  "amount_original",
+  "currency_original",
+  "exchange_rate",
+  "column_break_2",
+  "screenshot_url",
+  "ai_extracted",
+  "seller_verified",
+  "delivery_notes_summary",
+  "reconciliation_section",
+  "reconciled",
+  "reconciled_by",
+  "reconciled_at",
+  "reconcile_notes",
+  "allocations_section",
+  "allocations"
+ ],
+ "fields": [
+  {
+   "default": "Activo",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Estado",
+   "options": "Activo\nAnulado",
+   "reqd": 1
+  },
+  {
+   "fieldname": "destination_bank",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Banco / Cuenta Receptora",
+   "reqd": 1
+  },
+  {
+   "fieldname": "sender_bank",
+   "fieldtype": "Data",
+   "label": "Banco Emisor"
+  },
+  {
+   "fieldname": "payment_method",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Método de Pago"
+  },
+  {
+   "fieldname": "reference",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Referencia"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Today",
+   "fieldname": "receipt_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Fecha Real del Pago (Capture)",
+   "reqd": 1
+  },
+  {
+   "fieldname": "registered_at",
+   "fieldtype": "Datetime",
+   "label": "Fecha y Hora de Registro"
+  },
+  {
+   "fieldname": "registered_by",
+   "fieldtype": "Link",
+   "label": "Registrado por",
+   "options": "User"
+  },
+  {
+   "fieldname": "customer",
+   "fieldtype": "Link",
+   "label": "Cliente",
+   "options": "Customer"
+  },
+  {
+   "fieldname": "customer_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Nombre Cliente"
+  },
+  {
+   "fieldname": "seller_user",
+   "fieldtype": "Link",
+   "label": "Vendedor",
+   "options": "User"
+  },
+  {
+   "fieldname": "seller_name",
+   "fieldtype": "Data",
+   "label": "Nombre Vendedor"
+  },
+  {
+   "fieldname": "amounts_section",
+   "fieldtype": "Section Break",
+   "label": "Montos y Comprobante"
+  },
+  {
+   "default": "0",
+   "fieldname": "amount_usd",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Monto Aplicado (USD)"
+  },
+  {
+   "default": "0",
+   "fieldname": "amount_original",
+   "fieldtype": "Float",
+   "label": "Monto del Capture (Moneda Original)",
+   "precision": "2"
+  },
+  {
+   "default": "USD",
+   "fieldname": "currency_original",
+   "fieldtype": "Select",
+   "label": "Moneda del Capture",
+   "options": "USD\nVES"
+  },
+  {
+   "default": "0",
+   "fieldname": "exchange_rate",
+   "fieldtype": "Float",
+   "label": "Tasa Bs/USD",
+   "precision": "4"
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "screenshot_url",
+   "fieldtype": "Data",
+   "label": "URL Capture / Comprobante"
+  },
+  {
+   "default": "0",
+   "fieldname": "ai_extracted",
+   "fieldtype": "Check",
+   "label": "Leído por IA"
+  },
+  {
+   "default": "0",
+   "fieldname": "seller_verified",
+   "fieldtype": "Check",
+   "label": "Verificado por Vendedor"
+  },
+  {
+   "fieldname": "delivery_notes_summary",
+   "fieldtype": "Small Text",
+   "label": "Notas de Entrega Cubiertas"
+  },
+  {
+   "fieldname": "reconciliation_section",
+   "fieldtype": "Section Break",
+   "label": "Conciliación Bancaria"
+  },
+  {
+   "default": "0",
+   "fieldname": "reconciled",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Conciliado en Banco"
+  },
+  {
+   "fieldname": "reconciled_by",
+   "fieldtype": "Link",
+   "label": "Conciliado por",
+   "options": "User"
+  },
+  {
+   "fieldname": "reconciled_at",
+   "fieldtype": "Datetime",
+   "label": "Fecha de Conciliación"
+  },
+  {
+   "fieldname": "reconcile_notes",
+   "fieldtype": "Small Text",
+   "label": "Observaciones de Conciliación"
+  },
+  {
+   "fieldname": "allocations_section",
+   "fieldtype": "Section Break",
+   "label": "Notas de Entrega Aplicadas"
+  },
+  {
+   "fieldname": "allocations",
+   "fieldtype": "Table",
+   "label": "Aplicaciones FIFO",
+   "options": "Cima Payment Receipt Allocation"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-01 17:15:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cima VE",
+ "name": "Cima Payment Receipt",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "write": 1
+  },
+  {
+   "create": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Sales Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "receipt_date",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -44,7 +44,7 @@
  },
  {
   "charts": [],
-  "content": "[{\"id\":\"cima-adm-hdr\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Administración y Control — Cima Electronic</b></span>\",\"col\":12}},{\"id\":\"cima-adm-sc-1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Notas de Entrega\",\"col\":3}},{\"id\":\"cima-adm-sc-2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Clientes y Consumo\",\"col\":3}},{\"id\":\"cima-adm-sc-3\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Métricas de Ventas\",\"col\":3}},{\"id\":\"cima-adm-sc-10\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Comisiones Cima\",\"col\":3}},{\"id\":\"cima-adm-sc-5\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Carga por Lote\",\"col\":3}},{\"id\":\"cima-adm-sc-6\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Asistente\",\"col\":3}},{\"id\":\"cima-adm-sc-7\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Gastos y Facturas\",\"col\":3}},{\"id\":\"cima-adm-sc-8\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Reportes Ejecutivos\",\"col\":3}},{\"id\":\"cima-adm-sc-9\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Inteligencia de Negocios\",\"col\":3}},{\"id\":\"cima-adm-sc-4\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Configuración Cima VE\",\"col\":3}}]",
+  "content": "[{\"id\":\"cima-adm-hdr\",\"type\":\"header\",\"data\":{\"text\":\"<span class=\\\"h4\\\"><b>Administración y Control — Cima Electronic</b></span>\",\"col\":12}},{\"id\":\"cima-adm-sc-1\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Notas de Entrega\",\"col\":3}},{\"id\":\"cima-adm-sc-2\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Clientes y Consumo\",\"col\":3}},{\"id\":\"cima-adm-sc-3\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Métricas de Ventas\",\"col\":3}},{\"id\":\"cima-adm-sc-10\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Comisiones Cima\",\"col\":3}},{\"id\":\"cima-adm-sc-11\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Conciliación Bancaria\",\"col\":3}},{\"id\":\"cima-adm-sc-5\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Carga por Lote\",\"col\":3}},{\"id\":\"cima-adm-sc-6\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Asistente\",\"col\":3}},{\"id\":\"cima-adm-sc-7\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Gastos y Facturas\",\"col\":3}},{\"id\":\"cima-adm-sc-8\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Reportes Ejecutivos\",\"col\":3}},{\"id\":\"cima-adm-sc-9\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Inteligencia de Negocios\",\"col\":3}},{\"id\":\"cima-adm-sc-4\",\"type\":\"shortcut\",\"data\":{\"shortcut_name\":\"Configuración Cima VE\",\"col\":3}}]",
   "doctype": "Workspace",
   "for_user": "",
   "hide_custom": 1,
@@ -87,6 +87,13 @@
     "doc_view": "List",
     "label": "Comisiones Cima",
     "link_to": "comisiones-cima",
+    "type": "Page"
+   },
+   {
+    "color": "Cyan",
+    "doc_view": "List",
+    "label": "Conciliación Bancaria",
+    "link_to": "conciliacion-bancos",
     "type": "Page"
    },
    {

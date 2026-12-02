@@ -56,6 +56,7 @@ class CimaComisionesPage {
 					</div>
 					<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
 						<button type="button" class="btn btn-sm btn-default" data-action="go-notes">Notas de Entrega</button>
+						<button type="button" class="btn btn-sm btn-default" data-action="go-reconciliation">🏦 Conciliación Bancaria</button>
 						<button type="button" class="btn btn-sm btn-default" data-action="go-bills">Gastos Cima</button>
 						<button type="button" class="btn btn-sm btn-warning" data-action="new-advance">⚡ Registrar Avance</button>
 						<button type="button" class="btn btn-sm btn-primary" data-action="refresh">Actualizar</button>
@@ -113,6 +114,7 @@ class CimaComisionesPage {
 	bindEvents() {
 		const root = this.wrapper;
 		root.on("click", "[data-action='go-notes']", () => frappe.set_route("notas-entrega"));
+		root.on("click", "[data-action='go-reconciliation']", () => frappe.set_route("conciliacion-bancos"));
 		root.on("click", "[data-action='go-bills']", () => frappe.set_route("gastos-cima"));
 		root.on("click", "[data-action='refresh']", () => this.loadDashboard());
 		root.on("click", "[data-action='new-advance']", () => this.openAdvanceDialog(""));

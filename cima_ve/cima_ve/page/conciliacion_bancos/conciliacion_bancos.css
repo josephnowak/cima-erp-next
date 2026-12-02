@@ -1,0 +1,194 @@
+.cima-rec-shell {
+	max-width: 1420px;
+	margin: 0 auto;
+	padding: 12px 6px 36px;
+	color: var(--cima-text, #1c2532);
+}
+
+.cima-rec-hero {
+	background: linear-gradient(125deg, #0f172a 0%, #1e293b 55%, #0f766e 100%);
+	color: #fff;
+	border-radius: 16px;
+	padding: 20px 24px;
+	margin-bottom: 16px;
+	border-bottom: 4px solid #10b981;
+	box-shadow: 0 12px 28px rgba(15, 23, 42, 0.18);
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 14px;
+}
+
+.cima-rec-hero h2 {
+	margin: 0 0 4px;
+	font-size: 20px;
+	font-weight: 700;
+	color: #fff;
+}
+
+.cima-rec-hero p {
+	margin: 0;
+	font-size: 13px;
+	color: #cbd5e1;
+}
+
+.cima-rec-card {
+	background: var(--cima-surface, #fff);
+	border: 1px solid var(--cima-border, #d9e6e5);
+	border-radius: 14px;
+	padding: 16px;
+	margin-bottom: 16px;
+	box-shadow: 0 3px 12px rgba(28, 37, 50, 0.05);
+}
+
+.cima-rec-filters {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 10px;
+	align-items: end;
+}
+
+.cima-rec-kpis {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+	gap: 12px;
+	margin-bottom: 16px;
+}
+
+.cima-rec-kpi {
+	background: var(--cima-surface, #fff);
+	border: 1px solid var(--cima-border, #d9e6e5);
+	border-left: 4px solid #0d9488;
+	border-radius: 12px;
+	padding: 13px 15px;
+	box-shadow: 0 2px 8px rgba(28, 37, 50, 0.04);
+}
+
+.cima-rec-kpi-label {
+	font-size: 11px;
+	font-weight: 700;
+	text-transform: uppercase;
+	color: var(--cima-text-muted, #5c6b73);
+}
+
+.cima-rec-kpi-val {
+	font-size: 21px;
+	font-weight: 800;
+	margin-top: 3px;
+}
+
+.cima-rec-kpi-sub {
+	font-size: 11.5px;
+	color: var(--cima-text-muted, #5c6b73);
+	margin-top: 2px;
+}
+
+.cima-rec-banks-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+	gap: 10px;
+	margin-bottom: 16px;
+}
+
+.cima-rec-bank-tile {
+	background: var(--cima-surface, #fff);
+	border: 1px solid var(--cima-border, #cbd5e1);
+	border-radius: 12px;
+	padding: 12px 14px;
+	cursor: pointer;
+	transition: all 0.15s ease;
+	text-align: left;
+}
+
+.cima-rec-bank-tile:hover {
+	border-color: #0d9488;
+	transform: translateY(-1px);
+	box-shadow: 0 4px 12px rgba(13, 148, 136, 0.12);
+}
+
+.cima-rec-bank-tile.active {
+	border: 2px solid #0d9488;
+	background: #f0fdfa;
+}
+
+.cima-rec-bank-name {
+	font-size: 14px;
+	font-weight: 800;
+	color: #0f172a;
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 6px;
+}
+
+.cima-rec-bank-amounts {
+	margin-top: 6px;
+	font-size: 15px;
+	font-weight: 800;
+	color: #0f766e;
+}
+
+.cima-rec-bank-meta {
+	margin-top: 4px;
+	font-size: 11px;
+	color: #64748b;
+	display: flex;
+	justify-content: space-between;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+
+.cima-rec-badge-ok {
+	display: inline-block;
+	padding: 2px 7px;
+	border-radius: 999px;
+	background: #dcfce7;
+	color: #166534;
+	font-size: 10.5px;
+	font-weight: 700;
+}
+
+.cima-rec-badge-warn {
+	display: inline-block;
+	padding: 2px 7px;
+	border-radius: 999px;
+	background: #fef3c7;
+	color: #92400e;
+	font-size: 10.5px;
+	font-weight: 700;
+}
+
+.cima-rec-badge-dup {
+	display: inline-block;
+	padding: 2px 7px;
+	border-radius: 999px;
+	background: #fee2e2;
+	color: #991b1b;
+	border: 1px solid #fecaca;
+	font-size: 10px;
+	font-weight: 800;
+}
+
+.cima-rec-badge-ai {
+	display: inline-block;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: #e0f2fe;
+	color: #0369a1;
+	font-size: 10px;
+	font-weight: 700;
+}
+
+.cima-rec-row-reconciled {
+	background-color: #f0fdf4 !important;
+}
+
+.cima-rec-row-dup {
+	background-color: #fef2f2 !important;
+}
+
+.cima-rec-check {
+	transform: scale(1.25);
+	cursor: pointer;
+}
