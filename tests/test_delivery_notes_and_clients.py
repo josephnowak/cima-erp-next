@@ -1765,6 +1765,65 @@ class DeliveryNotePermissionTests(unittest.TestCase):
         self.assertEqual(db_sets["ve_ne_monto_pagado"], 0.0)
         self.assertEqual(db_sets["ve_ne_saldo_pendiente"], 120.0)
 
+    def test_pagination_never_splits_client_and_exposes_real_unfiltered_balance(self) -> None:
+        from cima_ve.api import delivery_notes as dn_api
+
+        # Client A has 2 notes, Client B has 3 notes. With page_size=3, Client B must stay intact on page 2
+        # instead of being split (1 note on page 1 + 2 notes on page 2).
+        rows = [
+            {"name": "DN-A1", "customer": "Cliente A", "customer_name": "Cliente A", "docstatus": 1, "grand_total": 10.0, "ve_ne_estado": "Pendiente", "posting_date": "2026-11-20", "seller_user": "admin@cima.ve"},
+            {"name": "DN-A2", "customer": "Cliente A", "customer_name": "Cliente A", "docstatus": 1, "grand_total": 15.0, "ve_ne_estado": "Pendiente", "posting_date": "2026-11-21", "seller_user": "admin@cima.ve"},
+            {"name": "DN-B1", "customer": "Cliente B", "customer_name": "Cliente B", "docstatus": 1, "grand_total": 20.0, "ve_ne_estado": "Pagada", "ve_ne_monto_pagado": 20.0, "posting_date": "2026-11-22", "seller_user": "admin@cima.ve"},
+            {"name": "DN-B2", "customer": "Cliente B", "customer_name": "Cliente B", "docstatus": 1, "grand_total": 30.0, "ve_ne_estado": "Pagada", "ve_ne_monto_pagado": 30.0, "posting_date": "2026-11-23", "seller_user": "admin@cima.ve"},
+            {"name": "DN-B3", "customer": "Cliente B", "customer_name": "Cliente B", "docstatus": 1, "grand_total": 40.0, "ve_ne_estado": "Pagada", "ve_ne_monto_pagado": 40.0, "posting_date": "2026-11-24", "seller_user": "admin@cima.ve"},
+        ]
+
+        def fake_sql(query, params=None, as_dict=False):
+            if "real_total_notes_count" in query:
+                return [
+                    {"customer": "Cliente B", "real_total_notes_count": 4, "real_pending_notes_count": 1, "real_pending_amount": 50.0},
+                ]
+            return [dict(r) for r in rows]
+
+        fake_frappe = SimpleNamespace(
+            db=SimpleNamespace(sql=fake_sql),
+            session=SimpleNamespace(user="admin@cima.ve"),
+            get_roles=lambda user: ["System Manager"],
+            get_all=Mock(return_value=[]),
+            get_meta=lambda doctype: SimpleNamespace(has_field=lambda field: True),
+            utils=SimpleNamespace(get_fullname=lambda user: user),
+        )
+
+        with patch.dict(sys.modules, {"frappe": fake_frappe}), \
+             patch.object(dn_api, "_get_tax_rates", return_value=(16, 3)), \
+             patch.object(dn_api, "_get_exchange_rate_snapshot", return_value={}), \
+             patch.object(dn_api, "_get_commission_config", return_value=(False, [])), \
+             patch.object(dn_api, "_get_delivery_note_items", return_value={}):
+            p1 = dn_api.get_delivery_notes(status="", page=1, page_size=3)
+            p2 = dn_api.get_delivery_notes(status="", page=2, page_size=3)
+            self.assertEqual([c["customer"] for c in p1["clients"]], ["Cliente A"])
+            self.assertEqual([n["name"] for n in p1["clients"][0]["notes"]], ["DN-A1", "DN-A2"])
+            self.assertEqual([c["customer"] for c in p2["clients"]], ["Cliente B"])
+            self.assertEqual([n["name"] for n in p2["clients"][0]["notes"]], ["DN-B1", "DN-B2", "DN-B3"])
+
+            # Filtered view (Pagada only): Cliente B must still expose its real pending balance ($50) and 1 hidden note
+            paid_only = dn_api.get_delivery_notes(status="Pagada", page=1, page_size=25)
+            cb = paid_only["clients"][0]
+            self.assertEqual(cb["customer"], "Cliente B")
+            self.assertEqual(cb["real_total_notes_count"], 4)
+            self.assertEqual(cb["real_pending_amount"], 50.0)
+            self.assertEqual(cb["hidden_notes_count"], 1)
+            self.assertEqual(cb["hidden_pending_amount"], 50.0)
+
+        # Invalid webhook URL (e.g. accidental email string) must return False without raising ValueError
+        self.assertFalse(dn_api._post_whatsapp_webhook("cimaelectronic@gmail.com", "", {"to": "123"}))
+
+        import pathlib
+
+        ne_js = (pathlib.Path(__file__).resolve().parents[1] / "cima_ve" / "cima_ve" / "page" / "notas_entrega" / "notas_entrega.js").read_text(encoding="utf-8")
+        self.assertIn("Saldo Pendiente Real", ne_js)
+        self.assertIn("data-show-all-client", ne_js)
+
 
 if __name__ == "__main__":
     unittest.main()

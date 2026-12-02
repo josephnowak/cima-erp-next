@@ -169,6 +169,21 @@ class CimaNotasEntrega {
 			const client = (this.data?.clients || []).find((c) => (c.notes || []).some((n) => n.name === dnName));
 			if (client) this.openAttachProofDialog(client, dnName);
 		});
+
+		root.on("click", "[data-show-all-client]", (e) => {
+			const custName = $(e.currentTarget).attr("data-show-all-client") || "";
+			this.filters.status = "";
+			this.filters.seller = "";
+			this.filters.from_date = "";
+			this.filters.to_date = "";
+			this.filters.search = custName;
+			root.find("#ne-filter-status").val("");
+			root.find("#ne-filter-seller").val("");
+			root.find("#ne-filter-from").val("");
+			root.find("#ne-filter-to").val("");
+			root.find("#ne-filter-search").val(custName);
+			this.loadNotes(1);
+		});
 	}
 
 	loadNotes(page = 1) {
@@ -315,7 +330,16 @@ class CimaNotasEntrega {
 		const cardsHtml = clients
 			.map((client) => {
 				const notes = client.notes || [];
-				const pendingUsd = Number(client.pending_amount || 0);
+				const filteredPendingUsd = Number(client.pending_amount || 0);
+				const realPendingUsd =
+					client.real_pending_amount !== undefined && client.real_pending_amount !== null
+						? Number(client.real_pending_amount || 0)
+						: filteredPendingUsd;
+				const pendingUsd = Math.max(realPendingUsd, filteredPendingUsd);
+				const hiddenNotesCount = Number(client.hidden_notes_count || 0);
+				const hiddenPendingUsd = Number(client.hidden_pending_amount || 0);
+				const realTotalCount = Number(client.real_total_notes_count || client.total_notes_count || notes.length);
+				const visibleActiveCount = notes.filter((n) => n.ve_ne_estado !== "Cancelada").length;
 				const pendingBsHtml = fxRate > 0 && pendingUsd > 0.01 ? ` <span class="text-muted small">(${this.formatBs(pendingUsd * fxRate)})</span>` : "";
 				const overdueBadge =
 					Number(client.overdue_count || 0) > 0
@@ -323,6 +347,13 @@ class CimaNotasEntrega {
 						: "";
 				const canPayClient = pendingUsd > 0.01;
 				const hasPaidNotes = notes.some((n) => n.ve_ne_estado === "Pagada" || n.ve_ne_estado === "Pago Parcial");
+				const filterNoticeHtml =
+					hiddenNotesCount > 0 || hiddenPendingUsd > 0.01
+						? `<div class="mb-2" style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e;border-radius:8px;padding:7px 10px;font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+							<span>⚠️ <strong>Filtro activo:</strong> viendo <strong>${visibleActiveCount}</strong> de <strong>${realTotalCount}</strong> nota(s) activas de este cliente${hiddenPendingUsd > 0.01 ? ` · Hay <strong>$${hiddenPendingUsd.toFixed(2)}</strong> pendiente(s) en nota(s) ocultas por el filtro (vendedor, estado o fecha)` : ` (${hiddenNotesCount} nota(s) oculta(s) por vendedor, estado o fecha)`}.</span>
+							<button type="button" class="btn btn-xs btn-warning" data-show-all-client="${frappe.utils.escape_html(client.customer_name || client.customer)}">Ver las ${realTotalCount} notas reales</button>
+						</div>`
+						: "";
 
 				const rowsHtml = notes
 					.map((n) => {
@@ -463,7 +494,7 @@ class CimaNotasEntrega {
 							</div>
 							<div class="d-flex align-items-center flex-wrap" style="gap:10px;">
 								<div class="text-right">
-									<div class="small text-muted">Saldo Pendiente Cliente</div>
+									<div class="small text-muted">Saldo Pendiente Real</div>
 									<div style="font-size:17px;font-weight:800;color:${canPayClient ? "#1d4ed8" : "#15803d"};">$${pendingUsd.toFixed(2)}${pendingBsHtml}</div>
 								</div>
 								<button type="button" class="btn btn-sm btn-default" data-doc-client="${frappe.utils.escape_html(client.customer)}">📄 Documento Cliente</button>
@@ -471,6 +502,7 @@ class CimaNotasEntrega {
 								${canPayClient ? `<button type="button" class="btn btn-sm btn-success" data-pay-client="${frappe.utils.escape_html(client.customer)}">💳 Registrar Pago Cliente</button>` : `<span class="label label-success">Al día</span>`}
 							</div>
 						</div>
+						${filterNoticeHtml}
 						<div class="table-responsive">
 							<table class="table table-bordered table-hover table-sm mb-0">
 								<thead>

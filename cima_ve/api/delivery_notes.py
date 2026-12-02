@@ -231,16 +231,25 @@ def _generate_delivery_note_pdf_bytes_for_doc(
             for r in (getattr(doc, "items", None) or [])
         ]
         grand_total = float(getattr(doc, "grand_total", 0.0) or 0.0)
+        estado = (getattr(doc, "ve_ne_estado", None) or "Pendiente").strip()
+        paid_amt = float(getattr(doc, "ve_ne_monto_pagado", 0.0) or 0.0)
+        stored_rem = float(getattr(doc, "ve_ne_saldo_pendiente", 0.0) or 0.0)
+        if estado in ("Pagada", "Cancelada"):
+            rem_amt = 0.0
+        elif stored_rem > 0.005:
+            rem_amt = stored_rem
+        else:
+            rem_amt = round(max(grand_total - paid_amt, 0.0), 2)
         note_row = {
             "name": doc.name,
             "posting_date": str(getattr(doc, "posting_date", "") or frappe.utils.today()),
             "ve_ne_fecha_vencimiento": str(getattr(doc, "ve_ne_fecha_vencimiento", "") or ""),
-            "ve_ne_estado": getattr(doc, "ve_ne_estado", None) or "Pendiente",
+            "ve_ne_estado": estado,
             "total_to_pay": grand_total,
             "grand_total": grand_total,
             "amount": grand_total,
-            "paid_amount": float(getattr(doc, "ve_ne_monto_pagado", 0.0) or 0.0),
-            "remaining_amount": float(getattr(doc, "ve_ne_saldo_pendiente", None) if getattr(doc, "ve_ne_saldo_pendiente", None) is not None else grand_total),
+            "paid_amount": paid_amt,
+            "remaining_amount": rem_amt,
             "discount_amount": float(getattr(doc, "discount_amount", 0.0) or 0.0),
             "items": items_list,
         }
@@ -270,13 +279,14 @@ def _generate_delivery_note_pdf_bytes_for_doc(
 def _post_whatsapp_webhook(webhook_url: str, token: str, payload_dict: dict) -> bool:
     import urllib.request
 
-    if not webhook_url or not (payload_dict.get("to") or "").strip():
+    clean_url = str(webhook_url or "").strip()
+    if not clean_url or not clean_url.lower().startswith(("http://", "https://")) or not (payload_dict.get("to") or "").strip():
         return False
     body = json.dumps(payload_dict).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(webhook_url, data=body, headers=headers, method="POST")
+    req = urllib.request.Request(clean_url, data=body, headers=headers, method="POST")
     urllib.request.urlopen(req, timeout=12)
     return True
 
@@ -928,6 +938,13 @@ def create_quick_delivery_note(
 
     total_cost = _compute_dn_items_total_cost(doc.items, default_warehouse=doc.set_warehouse or warehouse)
     net_sale = float(doc.net_total or doc.grand_total or 0.0)
+    initial_total = round(float(doc.grand_total or 0.0), 2)
+    if doc.meta.has_field("ve_ne_monto_total"):
+        doc.db_set("ve_ne_monto_total", initial_total, update_modified=False)
+    if doc.meta.has_field("ve_ne_monto_pagado"):
+        doc.db_set("ve_ne_monto_pagado", 0.0, update_modified=False)
+    if doc.meta.has_field("ve_ne_saldo_pendiente"):
+        doc.db_set("ve_ne_saldo_pendiente", initial_total, update_modified=False)
     comm_calc = compute_margin_commission(net_sale, total_cost, comm_pct)
     if doc.meta.has_field("ve_ne_comision_opcion"):
         doc.db_set("ve_ne_comision_opcion", comm_label, update_modified=False)
@@ -1305,23 +1322,103 @@ def _get_delivery_notes(
     if page is not None:
         size = min(max(int(page_size), 1), 100)
         total = len(summarized["notes"])
-        pages = max((total + size - 1) // size, 1)
+        # Keep every client's notes together on the same page whenever they fit within `size`,
+        # so a client card is never cut in half across pages. Only chunk a single client when
+        # that individual client has more than `size` notes.
+        client_pages: list[list[dict]] = []
+        bucket_clients: list[dict] = []
+        bucket_notes = 0
+        for client in summarized["clients"]:
+            c_notes = client.get("notes") or []
+            if len(c_notes) > size:
+                if bucket_clients:
+                    client_pages.append(bucket_clients)
+                    bucket_clients = []
+                    bucket_notes = 0
+                for idx in range(0, len(c_notes), size):
+                    client_pages.append([{**client, "notes": c_notes[idx : idx + size]}])
+            else:
+                if bucket_clients and bucket_notes + len(c_notes) > size:
+                    client_pages.append(bucket_clients)
+                    bucket_clients = [client]
+                    bucket_notes = len(c_notes)
+                else:
+                    bucket_clients.append(client)
+                    bucket_notes += len(c_notes)
+        if bucket_clients:
+            client_pages.append(bucket_clients)
+
+        pages = max(len(client_pages), 1)
         current_page = min(max(int(page), 1), pages)
-        start = (current_page - 1) * size
-        ordered = [n for client in summarized["clients"] for n in client["notes"]]
-        visible = ordered[start : start + size]
-        visible_names = {n["name"] for n in visible}
+        visible_clients = client_pages[current_page - 1] if client_pages else []
+        visible = [n for client in visible_clients for n in (client.get("notes") or [])]
         visible_items = _get_delivery_note_items([n["name"] for n in visible])
         for n in visible:
             _set_delivery_note_items(n, visible_items.get(n["name"], []))
-        visible_clients = []
-        for client in summarized["clients"]:
-            client_notes = [n for n in client["notes"] if n["name"] in visible_names]
-            if client_notes:
-                visible_clients.append({**client, "notes": client_notes})
         summarized["clients"] = visible_clients
         summarized["notes"] = visible
         summarized["pagination"] = {"page": current_page, "page_size": size, "total": total, "pages": pages}
+
+    # Always attach real unfiltered customer totals on paginated/list views when any filter is active
+    # so the UI never under-reports a client's real pending balance or hides notes silently.
+    has_active_filter = bool(status or seller or from_date or to_date)
+    visible_customer_ids = [c["customer"] for c in (summarized.get("clients") or []) if c.get("customer")]
+    real_totals_by_customer: dict[str, dict] = {}
+    if has_active_filter and not customer and not delivery_note and visible_customer_ids:
+        rt_conds = ["dn.docstatus = 1", "dn.customer IN %(customers)s"]
+        rt_params: dict = {"customers": tuple(visible_customer_ids)}
+        if has_estado:
+            rt_conds.append("COALESCE(NULLIF(dn.ve_ne_estado, ''), 'Pendiente') != 'Cancelada'")
+        if not can_view_all:
+            if has_vendedor_user:
+                rt_conds.append("LOWER(COALESCE(NULLIF(dn.ve_vendedor_usuario, ''), dn.owner)) = LOWER(%(current_user)s)")
+            else:
+                rt_conds.append("LOWER(dn.owner) = LOWER(%(current_user)s)")
+            rt_params["current_user"] = current_user
+        total_expr = "CASE WHEN COALESCE(dn.ve_ne_monto_total, 0) > 0 THEN dn.ve_ne_monto_total ELSE dn.grand_total END" if has_monto_total else "dn.grand_total"
+        paid_expr = "COALESCE(dn.ve_ne_monto_pagado, 0)" if has_monto_pagado else "0"
+        estado_expr = "COALESCE(NULLIF(dn.ve_ne_estado, ''), 'Pendiente')" if has_estado else "'Pendiente'"
+        try:
+            rt_rows = frappe.db.sql(
+                f"""
+                SELECT
+                    dn.customer AS customer,
+                    COUNT(*) AS real_total_notes_count,
+                    SUM(CASE WHEN {estado_expr} IN ('Pendiente', 'Pago Parcial') THEN 1 ELSE 0 END) AS real_pending_notes_count,
+                    SUM(CASE WHEN {estado_expr} IN ('Pendiente', 'Pago Parcial') THEN GREATEST(({total_expr}) - ({paid_expr}), 0) ELSE 0 END) AS real_pending_amount
+                FROM `tabDelivery Note` dn
+                WHERE {" AND ".join(rt_conds)}
+                GROUP BY dn.customer
+                """,
+                rt_params,
+                as_dict=True,
+            ) or []
+            for row in rt_rows:
+                if isinstance(row, dict) and "real_total_notes_count" in row and row.get("customer"):
+                    real_totals_by_customer[row["customer"]] = {
+                        "real_total_notes_count": int(row.get("real_total_notes_count") or 0),
+                        "real_pending_notes_count": int(row.get("real_pending_notes_count") or 0),
+                        "real_pending_amount": round(float(row.get("real_pending_amount") or 0.0), 2),
+                    }
+        except Exception:
+            real_totals_by_customer = {}
+
+    for client in summarized.get("clients") or []:
+        visible_active = [n for n in (client.get("notes") or []) if n.get("ve_ne_estado") != "Cancelada"]
+        filtered_pending = round(float(client.get("pending_amount") or 0.0), 2)
+        rt = real_totals_by_customer.get(client.get("customer") or "")
+        if rt:
+            client["real_total_notes_count"] = rt["real_total_notes_count"]
+            client["real_pending_notes_count"] = rt["real_pending_notes_count"]
+            client["real_pending_amount"] = rt["real_pending_amount"]
+            client["hidden_notes_count"] = max(rt["real_total_notes_count"] - len(visible_active), 0)
+            client["hidden_pending_amount"] = round(max(rt["real_pending_amount"] - filtered_pending, 0.0), 2)
+        else:
+            client["real_total_notes_count"] = len(visible_active)
+            client["real_pending_notes_count"] = int(client.get("pending_notes_count") or 0)
+            client["real_pending_amount"] = filtered_pending
+            client["hidden_notes_count"] = 0
+            client["hidden_pending_amount"] = 0.0
 
     iva_rate, igtf_rate = _get_tax_rates()
     modes = frappe.get_all("Mode of Payment", filters={"enabled": 1}, pluck="name", order_by="name asc")
@@ -1411,6 +1508,59 @@ def send_overdue_delivery_notes_report() -> dict:
 
     frappe.only_for("System Manager")
     return send_monday_overdue_delivery_notes_alert(force=True)
+
+
+@whitelist()
+def sync_pending_delivery_note_balances() -> dict:
+    """Sincroniza en BD ve_ne_monto_total, ve_ne_saldo_pendiente y ve_ne_referencia_pago en Notas de Entrega existentes (solo System Manager)."""
+    import frappe
+    from cima_ve.services.delivery_note_service import parse_payment_history
+
+    frappe.only_for("System Manager")
+
+    dn_meta = frappe.get_meta("Delivery Note")
+    has_total = dn_meta.has_field("ve_ne_monto_total")
+    has_rem = dn_meta.has_field("ve_ne_saldo_pendiente")
+    has_ref = dn_meta.has_field("ve_ne_referencia_pago")
+    has_hist = dn_meta.has_field("ve_ne_historial_pagos")
+
+    rows = frappe.db.sql(
+        """
+        SELECT name, grand_total, ve_ne_estado, ve_ne_monto_total, ve_ne_monto_pagado,
+               ve_ne_saldo_pendiente, ve_ne_referencia_pago, ve_ne_historial_pagos
+        FROM `tabDelivery Note`
+        WHERE docstatus = 1
+        """,
+        as_dict=True,
+    ) or []
+
+    updated = 0
+    for r in rows:
+        estado = (r.get("ve_ne_estado") or "Pendiente").strip()
+        gt = round(float(r.get("grand_total") or 0.0), 2)
+        stored_total = round(float(r.get("ve_ne_monto_total") or 0.0), 2)
+        paid = round(float(r.get("ve_ne_monto_pagado") or 0.0), 2)
+        stored_rem = round(float(r.get("ve_ne_saldo_pendiente") or 0.0), 2)
+
+        eff_total = stored_total if stored_total > 0 else gt
+        expected_rem = 0.0 if estado in ("Pagada", "Cancelada") else round(max(eff_total - paid, 0.0), 2)
+
+        updates: dict = {}
+        if has_total and abs(stored_total - eff_total) > 0.01:
+            updates["ve_ne_monto_total"] = eff_total
+        if has_rem and abs(stored_rem - expected_rem) > 0.01:
+            updates["ve_ne_saldo_pendiente"] = expected_rem
+        if has_ref and has_hist and not (r.get("ve_ne_referencia_pago") or "").strip():
+            hist = parse_payment_history(r.get("ve_ne_historial_pagos") or "")
+            last_ref = next((str(h.get("reference") or "").strip() for h in reversed(hist) if (h.get("reference") or "").strip()), "")
+            if last_ref:
+                updates["ve_ne_referencia_pago"] = last_ref
+
+        if updates:
+            frappe.db.set_value("Delivery Note", r["name"], updates, update_modified=False)
+            updated += 1
+
+    return {"ok": True, "scanned": len(rows), "updated": updated}
 
 
 @whitelist()
@@ -2642,6 +2792,8 @@ def _mark_delivery_note_paid_impl(
     dn.db_set("ve_ne_aplica_iva", 1 if iva_flag else 0)
     dn.db_set("ve_ne_aplica_igtf", 1 if igtf_flag else 0)
     dn.db_set("ve_ne_factura", si.name)
+    if clean_reference and dn.meta.has_field("ve_ne_referencia_pago"):
+        dn.db_set("ve_ne_referencia_pago", clean_reference)
     if clean_screenshot and dn.meta.has_field("ve_ne_comprobante_url"):
         dn.db_set("ve_ne_comprobante_url", clean_screenshot)
     if dn.meta.has_field("ve_ne_monto_total"):
