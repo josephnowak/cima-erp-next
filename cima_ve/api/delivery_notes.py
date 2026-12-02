@@ -798,6 +798,9 @@ def create_quick_delivery_note(
             comm_label = "Tienda Web (Sin comisión)"
             if doc.meta.has_field("ve_ne_origen"):
                 doc.ve_ne_origen = "Tienda Web"
+        elif "consumo interno" in lowered or "equipo" in lowered:
+            effective_channel = "Consumo Interno"
+            comm_label = "Consumo Interno / Equipo (Sin comisión)"
 
     _apply_required_sales_metadata(
         doc,

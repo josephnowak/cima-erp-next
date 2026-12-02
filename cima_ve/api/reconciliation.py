@@ -468,6 +468,8 @@ def backfill_historical_payment_receipts() -> dict:
                 gkey = ("single", dn["name"], idx)
 
             method = (h.get("method") or dn.get("ve_ne_metodo_pago") or "").strip()
+            if "cruce con comisiones" in method.lower():
+                continue
             bank_raw = (h.get("destination_bank") or dn.get("ve_ne_banco_pago") or "").strip()
             is_bs = get_payment_method_currency(method) == "Bs"
             g = groups.setdefault(

@@ -317,7 +317,14 @@ DEFAULT_COMMISSION_RULES: list[dict] = [
     {"label": "Mayor 10%", "channel": "Mayor", "percentage": 10.0},
 ]
 
-NON_COMMISSION_CHANNELS: set[str] = {"tienda web", "mercadolibre", "mercado libre"}
+NON_COMMISSION_CHANNELS: set[str] = {
+    "tienda web",
+    "mercadolibre",
+    "mercado libre",
+    "consumo interno",
+    "consumo interno / equipo",
+    "equipo",
+}
 
 
 def is_non_commission_channel(
@@ -325,7 +332,7 @@ def is_non_commission_channel(
     sales_channel: str | None = "",
     commission_option: str | None = "",
 ) -> bool:
-    """Devuelve True si la nota corresponde a canales sin comisión de vendedor (Tienda Web o MercadoLibre)."""
+    """Devuelve True si la nota corresponde a canales sin comisión de vendedor (Tienda Web, MercadoLibre o Consumo Interno)."""
     for raw in (origin, sales_channel, commission_option):
         norm = " ".join(str(raw or "").strip().lower().split())
         if not norm:
@@ -335,6 +342,7 @@ def is_non_commission_channel(
             or norm.startswith("tienda web")
             or norm.startswith("mercadolibre")
             or norm.startswith("mercado libre")
+            or norm.startswith("consumo interno")
         ):
             return True
     return False

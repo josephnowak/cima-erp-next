@@ -592,6 +592,9 @@ class CimaSellerPortal {
 				if (!/mercadolibre/i.test(chOptions)) {
 					chOptions += `<option value="MercadoLibre">MercadoLibre (Sin comisión)</option>`;
 				}
+				if (!/consumo interno/i.test(chOptions)) {
+					chOptions += `<option value="Consumo Interno">Consumo Interno / Equipo (Sin comisión)</option>`;
+				}
 
 				this.wrapper.find("#cima-price-list, #cima-inv-price-list").html(plOptions).val(this.state.priceList);
 				this.wrapper.find("#cima-warehouse, #cima-inv-warehouse").html(whOptions).val(this.state.warehouse);

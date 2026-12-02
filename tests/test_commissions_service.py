@@ -193,13 +193,93 @@ class CommissionsServiceTests(unittest.TestCase):
 
     def test_commissions_doctypes_and_page_wiring(self) -> None:
         root = pathlib.Path(__file__).resolve().parent.parent
-        for dt in ("cima_commission_payout", "cima_commission_payout_item", "cima_commission_advance_deduction"):
+        for dt in (
+            "cima_commission_payout",
+            "cima_commission_payout_item",
+            "cima_commission_advance_deduction",
+            "cima_commission_internal_deduction",
+            "cima_staff_account",
+        ):
             data = json.loads((root / "cima_ve" / "cima_ve" / "doctype" / dt / f"{dt}.json").read_text(encoding="utf-8"))
             self.assertEqual(data["module"], "Cima VE")
         page = json.loads((root / "cima_ve" / "cima_ve" / "page" / "comisiones_cima" / "comisiones_cima.json").read_text(encoding="utf-8"))
         self.assertEqual(page["page_name"], "comisiones-cima")
         self.assertIn("System Manager", {r["role"] for r in page["roles"]})
         self.assertIn("Accounts Manager", {r["role"] for r in page["roles"]})
+
+        vr_js = (root / "cima_ve" / "cima_ve" / "page" / "venta_rapida" / "venta_rapida.js").read_text(encoding="utf-8")
+        self.assertIn("Consumo Interno", vr_js)
+        com_js = (root / "cima_ve" / "cima_ve" / "page" / "comisiones_cima" / "comisiones_cima.js").read_text(encoding="utf-8")
+        self.assertIn("com-tab-equipo", com_js)
+        self.assertIn("save_staff_customer_link", com_js)
+        self.assertIn("internal_delivery_notes", com_js)
+
+    def test_internal_purchases_offset_and_staff_receivables_summary(self) -> None:
+        from cima_ve.services.commissions_service import build_staff_receivables_summary
+        from cima_ve.services.delivery_note_service import is_non_commission_channel
+
+        self.assertTrue(is_non_commission_channel(sales_channel="Consumo Interno"))
+        self.assertTrue(is_non_commission_channel(commission_option="Consumo Interno / Equipo (Sin comisión)"))
+
+        selected_notes = [{"delivery_note": "DN-1", "commission_usd_total": 85.0, "commission_usd_part": 85.0, "commission_bs_usd_equiv": 0.0, "commission_bs_amount": 0.0}]
+        open_adv = [
+            {"name": "ADV-1", "seller_user": "daniela@cima.ve", "payout_date": "2026-12-01", "status": "Pagada", "advance_category": "Almuerzo", "advance_remaining_usd": 10.0},
+            {"name": "ADV-2", "seller_user": "daniela@cima.ve", "payout_date": "2026-12-02", "status": "Pagada", "advance_category": "Pasaje / Transporte", "advance_remaining_usd": 5.0},
+        ]
+        internal_notes = [
+            {"delivery_note": "MAT-DN-2026-00024", "posting_date": "2026-11-25", "customer": "Daniela Sánchez", "total_to_pay": 3.6, "remaining_amount": 3.6},
+        ]
+        calc = compute_payout_settlement(selected_notes, open_adv, selected_internal_notes=internal_notes)
+        self.assertEqual(calc["gross_commission_usd"], 85.0)
+        self.assertEqual(calc["advances_deducted_usd"], 15.0)
+        self.assertEqual(calc["internal_purchases_deducted_usd"], 3.6)
+        self.assertEqual(calc["net_paid_usd"], 66.4)
+        self.assertEqual(len(calc["internal_deductions"]), 1)
+
+        # Partial cap when debt > commission (gross $20, adv $12, internal $15 -> applies $8 to internal, net $0)
+        capped = compute_payout_settlement(
+            [{"delivery_note": "DN-2", "commission_usd_total": 20.0, "commission_usd_part": 20.0, "commission_bs_usd_equiv": 0.0, "commission_bs_amount": 0.0}],
+            [{"name": "ADV-3", "payout_date": "2026-12-01", "status": "Pagada", "advance_remaining_usd": 12.0}],
+            selected_internal_notes=[{"delivery_note": "DN-INT-9", "posting_date": "2026-12-01", "customer": "ANAHIA", "total_to_pay": 15.0, "remaining_amount": 15.0}],
+        )
+        self.assertEqual(capped["advances_deducted_usd"], 12.0)
+        self.assertEqual(capped["internal_purchases_deducted_usd"], 8.0)
+        self.assertEqual(capped["net_paid_usd"], 0.0)
+
+        # Staff receivables tab summary
+        summary = build_staff_receivables_summary(
+            staff_members=[
+                {"user": "daniela@cima.ve", "fullname": "Daniela", "linked_customer": "Daniela Sánchez", "linked_customer_name": "Daniela Sánchez"},
+                {"user": "rey@cima.ve", "fullname": "Rey Almacén", "linked_customer": "", "linked_customer_name": ""},
+            ],
+            open_advances=open_adv,
+            internal_pending_by_customer={"Daniela Sánchez": internal_notes},
+            payable_by_seller=[{"seller_user": "daniela@cima.ve", "gross_commission_usd": 85.0}],
+        )
+        self.assertEqual(summary["totals"]["total_open_advances_usd"], 15.0)
+        self.assertEqual(summary["totals"]["total_internal_debt_usd"], 3.6)
+        self.assertEqual(summary["totals"]["total_staff_debt_usd"], 18.6)
+        dan = next(r for r in summary["rows"] if r["staff_user"] == "daniela@cima.ve")
+        self.assertEqual(dan["advances_by_category"], {"Almuerzo": 10.0, "Pasaje / Transporte": 5.0})
+        self.assertEqual(dan["net_position_usd"], 66.4)
+
+        html_out = build_commission_receipt_html(
+            {
+                "name": "CIMA-COM-2026-00010",
+                "payout_type": PAYOUT_TYPE_SETTLEMENT,
+                "seller_name": "Daniela",
+                "payout_date": "2026-12-02",
+                "payment_method": "Zelle",
+                "gross_commission_usd": 85.0,
+                "advances_deducted_usd": 15.0,
+                "internal_purchases_deducted_usd": 3.6,
+                "net_paid_usd": 66.4,
+                "deducted_internal_notes": [{"delivery_note": "MAT-DN-2026-00024", "posting_date": "2026-11-25", "applied_amount_usd": 3.6}],
+            }
+        )
+        self.assertIn("Compras internas al mayor compensadas", html_out)
+        self.assertIn("MAT-DN-2026-00024", html_out)
+        self.assertIn("$66.40", html_out)
 
 
 if __name__ == "__main__":

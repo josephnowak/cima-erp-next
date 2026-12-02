@@ -101,11 +101,13 @@ class CimaComisionesPage {
 					<button type="button" class="cima-com-tab active" data-tab="por-pagar">1. Por Pagar (Liquidación Semanal)</button>
 					<button type="button" class="cima-com-tab" data-tab="futuras">2. Pendientes a Futuro (Clientes deben)</button>
 					<button type="button" class="cima-com-tab" data-tab="historial">3. Historial Pagado y Acumulado Mensual</button>
+					<button type="button" class="cima-com-tab" data-tab="equipo">4. Cuenta por Cobrar Equipo (Avances y Compras)</button>
 				</div>
 
 				<div id="com-tab-por-pagar"></div>
 				<div id="com-tab-futuras" style="display:none;"></div>
 				<div id="com-tab-historial" style="display:none;"></div>
+				<div id="com-tab-equipo" style="display:none;"></div>
 			</div>
 		`;
 		this.wrapper.find(".layout-main-section").html(html);
@@ -126,6 +128,7 @@ class CimaComisionesPage {
 			root.find("#com-tab-por-pagar").toggle(this.activeTab === "por-pagar");
 			root.find("#com-tab-futuras").toggle(this.activeTab === "futuras");
 			root.find("#com-tab-historial").toggle(this.activeTab === "historial");
+			root.find("#com-tab-equipo").toggle(this.activeTab === "equipo");
 		});
 
 		root.on("change", "#com-from, #com-to, #com-seller, #com-month, #com-include-prior", () => {
@@ -177,6 +180,12 @@ class CimaComisionesPage {
 			const name = $(e.currentTarget).attr("data-cancel-payout");
 			this.openCancelPayoutDialog(name);
 		});
+
+		root.on("click", "[data-link-staff-customer]", (e) => {
+			const staffUser = $(e.currentTarget).attr("data-link-staff-customer");
+			const row = (this.data?.staff_receivables || []).find((r) => r.staff_user === staffUser);
+			if (row) this.openLinkCustomerDialog(row);
+		});
 	}
 
 	loadDashboard() {
@@ -192,6 +201,7 @@ class CimaComisionesPage {
 				this.renderPayableTab();
 				this.renderFutureTab();
 				this.renderHistoryTab();
+				this.renderStaffTab();
 			},
 		});
 	}
@@ -216,9 +226,9 @@ class CimaComisionesPage {
 				<div class="cima-com-kpi-sub">${k.payable_notes_count || 0} nota(s) 100% cobradas sin liquidar</div>
 			</div>
 			<div class="cima-com-kpi" style="border-left-color:#7c3aed;">
-				<div class="cima-com-kpi-label">Avances Abiertos por Descontar</div>
-				<div class="cima-com-kpi-val" style="color:#6d28d9;">$${Number(k.open_advances_usd || 0).toFixed(2)}</div>
-				<div class="cima-com-kpi-sub">Adelantos vigentes a cuenta de vendedores</div>
+				<div class="cima-com-kpi-label">Deuda Equipo (Avances + Compras)</div>
+				<div class="cima-com-kpi-val" style="color:#6d28d9;">$${Number(k.total_staff_debt_usd || k.open_advances_usd || 0).toFixed(2)}</div>
+				<div class="cima-com-kpi-sub">Avances: $${Number(k.open_advances_usd || 0).toFixed(2)} · Compras al mayor: $${Number(k.total_internal_debt_usd || 0).toFixed(2)}</div>
 			</div>
 			<div class="cima-com-kpi" style="border-left-color:#d97706;">
 				<div class="cima-com-kpi-label">Comisiones Futuras (Clientes deben)</div>
@@ -247,7 +257,10 @@ class CimaComisionesPage {
 		}
 		box.html(list.map((b) => {
 			const advBadge = Number(b.open_advances_usd || 0) > 0
-				? `<span class="cima-com-badge-adv">Avance abierto: -$${Number(b.open_advances_usd).toFixed(2)}</span>`
+				? `<span class="cima-com-badge-adv">Avances: -$${Number(b.open_advances_usd).toFixed(2)}</span>`
+				: "";
+			const intBadge = Number(b.internal_debt_usd || 0) > 0
+				? `<span class="cima-com-badge-warn">🛒 Compras internas (${b.internal_notes_count || 0}): -$${Number(b.internal_debt_usd).toFixed(2)}</span>`
 				: "";
 			const warnMissing = Number(b.missing_proof_count || 0) > 0
 				? `<span class="cima-com-badge-warn">⚠️ ${b.missing_proof_count} nota(s) sin capture del cliente</span>`
@@ -279,6 +292,7 @@ class CimaComisionesPage {
 								<span class="small text-muted">${b.notes_count} nota(s) cobradas · Ventas $${Number(b.sales_total_usd).toFixed(2)}</span>
 								${warnMissing}
 								${advBadge}
+								${intBadge}
 							</div>
 						</div>
 						<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
@@ -370,8 +384,9 @@ class CimaComisionesPage {
 		const payoutRows = payouts.length
 			? payouts.map((p) => {
 				const isCancelled = p.status === "Anulada";
+				const catLabel = p.advance_category ? ` · ${frappe.utils.escape_html(p.advance_category)}` : "";
 				const typeBadge = p.payout_type === "Avance"
-					? `<span class="cima-com-badge-adv">Avance${Number(p.advance_remaining_usd || 0) > 0 && !isCancelled ? ` (Resta $${Number(p.advance_remaining_usd).toFixed(2)})` : ""}</span>`
+					? `<span class="cima-com-badge-adv">Avance${catLabel}${Number(p.advance_remaining_usd || 0) > 0 && !isCancelled ? ` (Resta $${Number(p.advance_remaining_usd).toFixed(2)})` : ""}</span>`
 					: `<span class="cima-com-badge-ok">Liquidación (${p.items_count || 0} notas)</span>`;
 				const proofLink = p.proof_url ? `<a href="${frappe.utils.escape_html(p.proof_url)}" target="_blank" rel="noopener">📎 Capture</a>` : `<span class="text-muted">Sin capture</span>`;
 				const pdfLink = `<a href="/api/method/cima_ve.api.commissions.download_commission_payout_pdf?payout_name=${encodeURIComponent(p.name)}" target="_blank" rel="noopener">📄 PDF</a>`;
@@ -380,13 +395,19 @@ class CimaComisionesPage {
 					p.journal_entry ? `<a href="/app/journal-entry/${encodeURIComponent(p.journal_entry)}" target="_blank">${frappe.utils.escape_html(p.journal_entry)}</a>` : "",
 				].filter(Boolean).join("<br>");
 				const cancelBtn = !isCancelled ? `<button type="button" class="btn btn-xs btn-danger" data-cancel-payout="${frappe.utils.escape_html(p.name)}">Anular</button>` : `<span class="label label-danger">Anulada</span>`;
+				const intDed = Number(p.internal_purchases_deducted_usd || 0);
+				const advDed = Number(p.advances_deducted_usd || 0);
+				const dedSummary = [
+					advDed > 0 ? `Av: -$${advDed.toFixed(2)}` : "",
+					intDed > 0 ? `Comp: -$${intDed.toFixed(2)}` : "",
+				].filter(Boolean).join("<br>") || "—";
 				return `
 					<tr style="${isCancelled ? "opacity:0.55;" : ""}">
 						<td><strong>${frappe.utils.escape_html(p.name)}</strong><div class="small text-muted">${frappe.utils.escape_html(p.payout_date || "")}</div></td>
 						<td>${frappe.utils.escape_html(p.seller_name)}</td>
 						<td>${typeBadge}</td>
 						<td class="text-right">$${Number(p.gross_commission_usd || 0).toFixed(2)}</td>
-						<td class="text-right">${Number(p.advances_deducted_usd || 0) > 0 ? `-$${Number(p.advances_deducted_usd).toFixed(2)}` : "—"}</td>
+						<td class="text-right small">${dedSummary}</td>
 						<td class="text-right"><strong>$${Number(p.net_paid_usd || 0).toFixed(2)}</strong>${Number(p.paid_bs_amount || 0) > 0 ? `<div class="small text-muted">${this.formatBs(p.paid_bs_amount)}</div>` : ""}</td>
 						<td class="small">${frappe.utils.escape_html(p.payment_method || "")}${p.reference ? `<br>Ref: ${frappe.utils.escape_html(p.reference)}` : ""}<br>${proofLink} · ${pdfLink}</td>
 						<td class="small">${links || "—"}</td>
@@ -409,7 +430,7 @@ class CimaComisionesPage {
 				<h4 style="margin-top:0;font-weight:700;">Historial de Liquidaciones y Avances</h4>
 				<div class="table-responsive">
 					<table class="table table-bordered table-sm mb-0" style="font-size:12px;">
-						<thead><tr><th>Documento / Fecha</th><th>Vendedor</th><th>Tipo</th><th class="text-right">Bruto</th><th class="text-right">Avances</th><th class="text-right">Neto Pagado</th><th>Pago / Capture / PDF</th><th>Gasto / Asiento</th><th>Acción</th></tr></thead>
+						<thead><tr><th>Documento / Fecha</th><th>Vendedor</th><th>Tipo</th><th class="text-right">Bruto</th><th class="text-right">Descuentos</th><th class="text-right">Neto Pagado</th><th>Pago / Capture / PDF</th><th>Gasto / Asiento</th><th>Acción</th></tr></thead>
 						<tbody>${payoutRows}</tbody>
 					</table>
 				</div>
@@ -417,10 +438,144 @@ class CimaComisionesPage {
 		`);
 	}
 
+	renderStaffTab() {
+		const rows = this.data?.staff_receivables || [];
+		const box = this.wrapper.find("#com-tab-equipo");
+		if (!rows.length) {
+			box.html('<div class="cima-com-card text-center text-muted p-4">No hay usuarios activos del equipo configurados.</div>');
+			return;
+		}
+		const trHtml = rows.map((r) => {
+			const cats = Object.entries(r.advances_by_category || {})
+				.map(([k, v]) => `<span class="cima-com-badge-adv" style="margin:1px;">${frappe.utils.escape_html(k)}: $${Number(v).toFixed(2)}</span>`)
+				.join(" ");
+			const intNotesHtml = (r.internal_notes || []).length
+				? (r.internal_notes || []).map((n) => `<div class="small text-muted">${frappe.utils.escape_html(n.delivery_note)} (${frappe.utils.escape_html(n.posting_date)}): <strong>$${Number(n.remaining_amount).toFixed(2)}</strong></div>`).join("")
+				: `<span class="small text-muted">Sin notas pendientes</span>`;
+			const custHtml = r.linked_customer
+				? `<strong>${frappe.utils.escape_html(r.linked_customer_name || r.linked_customer)}</strong>`
+				: `<span class="text-muted small">Sin vincular</span>`;
+			const netPos = Number(r.net_position_usd || 0);
+			const netHtml = netPos > 0.009
+				? `<span style="color:#15803d;font-weight:800;">+$${netPos.toFixed(2)}</span><div class="small text-muted">A favor del equipo</div>`
+				: netPos < -0.009
+				? `<span style="color:#dc2626;font-weight:800;">-$${Math.abs(netPos).toFixed(2)}</span><div class="small text-danger">Debe a CIMA</div>`
+				: `<span class="text-muted">$0.00</span>`;
+			return `
+				<tr>
+					<td>
+						<strong>${frappe.utils.escape_html(r.staff_name)}</strong>
+						<div class="small text-muted">${frappe.utils.escape_html(r.staff_user)}</div>
+					</td>
+					<td>
+						<div>${custHtml}</div>
+						<button type="button" class="btn btn-xs btn-default mt-1" data-link-staff-customer="${frappe.utils.escape_html(r.staff_user)}">🔗 ${r.linked_customer ? "Cambiar" : "Vincular Cliente"}</button>
+					</td>
+					<td>
+						<strong>$${Number(r.open_advances_usd || 0).toFixed(2)}</strong>
+						<div class="mt-1">${cats || `<span class="small text-muted">Sin avances</span>`}</div>
+					</td>
+					<td>
+						<strong>$${Number(r.internal_debt_usd || 0).toFixed(2)}</strong>
+						${intNotesHtml}
+					</td>
+					<td class="text-right"><strong style="color:${Number(r.total_debt_usd || 0) > 0 ? "#b91c1c" : "#475569"};">$${Number(r.total_debt_usd || 0).toFixed(2)}</strong></td>
+					<td class="text-right">$${Number(r.available_commission_usd || 0).toFixed(2)}</td>
+					<td class="text-right">${netHtml}</td>
+					<td>
+						<button type="button" class="btn btn-xs btn-warning" data-advance-seller="${frappe.utils.escape_html(r.staff_user)}">⚡ + Avance</button>
+					</td>
+				</tr>
+			`;
+		}).join("");
+
+		box.html(`
+			<div class="cima-com-card">
+				<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+					<div>
+						<h4 style="margin:0;font-weight:700;">Cuenta por Cobrar del Equipo (Almuerzos, Pasajes y Compras al Mayor)</h4>
+						<div class="small text-muted">Vincula a cada persona con su Cliente interno para cruzar automáticamente sus compras al mayor al pagar comisiones semanales.</div>
+					</div>
+					<button type="button" class="btn btn-sm btn-warning" data-action="new-advance">⚡ Registrar Avance (Almuerzo / Pasaje)</button>
+				</div>
+				<div class="table-responsive">
+					<table class="table table-bordered table-hover table-sm mb-0" style="font-size:12px;">
+						<thead>
+							<tr>
+								<th>Miembro del Equipo</th>
+								<th>Cliente Interno (Mayor)</th>
+								<th>Avances en Efectivo</th>
+								<th>Compras Internas Pendientes</th>
+								<th class="text-right">Total Debe</th>
+								<th class="text-right">Comisión Disp.</th>
+								<th class="text-right">Balance Neto</th>
+								<th>Acción</th>
+							</tr>
+						</thead>
+						<tbody>${trHtml}</tbody>
+					</table>
+				</div>
+			</div>
+		`);
+	}
+
+	openLinkCustomerDialog(staffRow) {
+		const customers = this.data?.config?.customers || [];
+		const custOptions = [""].concat(customers.map((c) => c.name));
+		const d = new frappe.ui.Dialog({
+			title: `Vincular Cliente Interno — ${staffRow.staff_name}`,
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "desc",
+					options: `<p class="small text-muted">Selecciona el Cliente de ERPNext con el que se facturan las compras al mayor de <strong>${frappe.utils.escape_html(staffRow.staff_name)}</strong>. Sus Notas de Entrega pendientes aparecerán listas para cruzar al liquidar comisiones.</p>`,
+				},
+				{
+					label: "Cliente Interno en ERPNext",
+					fieldname: "linked_customer",
+					fieldtype: "Select",
+					options: custOptions.join("\n"),
+					default: staffRow.linked_customer || "",
+				},
+				{
+					label: "Notas (Opcional)",
+					fieldname: "notes",
+					fieldtype: "Small Text",
+				},
+			],
+			primary_action_label: "Guardar Vínculo",
+			primary_action: (values) => {
+				frappe.call({
+					method: "cima_ve.api.commissions.save_staff_customer_link",
+					args: {
+						staff_user: staffRow.staff_user,
+						linked_customer: values.linked_customer || "",
+						notes: values.notes || "",
+					},
+					freeze: true,
+					callback: (r) => {
+						if (r.message?.ok) {
+							d.hide();
+							frappe.show_alert({
+								message: values.linked_customer
+									? `${staffRow.staff_name} vinculado con cliente ${values.linked_customer}.`
+									: `Vínculo de cliente removido para ${staffRow.staff_name}.`,
+								indicator: "green",
+							});
+							this.loadDashboard();
+						}
+					},
+				});
+			},
+		});
+		d.show();
+	}
+
 	openPayoutDialog(bucket) {
 		const methods = this.data?.config?.payment_methods || ["Efectivo USD", "Pago Móvil / Bs", "Zelle", "Binance Pay"];
 		const openAdv = Number(bucket.open_advances_usd || 0);
 		const notes = bucket.notes || [];
+		const internalNotes = bucket.internal_notes || [];
 		const rowsHtml = notes.map((n) => `
 			<tr>
 				<td class="text-center"><input type="checkbox" data-pay-dn="${frappe.utils.escape_html(n.delivery_note)}" data-pay-comm="${Number(n.commission_usd_total || 0)}" checked /></td>
@@ -432,6 +587,31 @@ class CimaComisionesPage {
 			</tr>
 		`).join("");
 
+		const internalPickerHtml = internalNotes.length
+			? `
+				<div class="mt-3 mb-2" style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:10px;">
+					<div style="font-weight:700;color:#92400e;font-size:12.5px;margin-bottom:6px;">🛒 Compras Internas al Mayor Pendientes (${frappe.utils.escape_html(bucket.linked_customer_name || bucket.linked_customer || "")})</div>
+					<div class="small text-muted mb-2">Marca las notas internas que deseas cruzar contra esta comisión (se marcarán pagadas por <strong>Cruce con Comisiones</strong> sin generar ingreso falso en bancos).</div>
+					<div class="table-responsive" style="max-height:160px;overflow:auto;">
+						<table class="table table-bordered table-sm mb-0" style="font-size:12px;background:#fff;">
+							<thead><tr><th style="width:32px;"></th><th>Nota Interna</th><th>Fecha</th><th>Estado</th><th class="text-right">Pendiente ($)</th></tr></thead>
+							<tbody>
+								${internalNotes.map((inote) => `
+									<tr>
+										<td class="text-center"><input type="checkbox" data-int-dn="${frappe.utils.escape_html(inote.delivery_note)}" data-int-rem="${Number(inote.remaining_amount || 0)}" checked /></td>
+										<td><strong>${frappe.utils.escape_html(inote.delivery_note)}</strong></td>
+										<td>${frappe.utils.escape_html(inote.posting_date || "")}</td>
+										<td>${frappe.utils.escape_html(inote.estado || "")}</td>
+										<td class="text-right text-danger"><strong>$${Number(inote.remaining_amount || 0).toFixed(2)}</strong></td>
+									</tr>
+								`).join("")}
+							</tbody>
+						</table>
+					</div>
+				</div>
+			`
+			: "";
+
 		const d = new frappe.ui.Dialog({
 			title: `Pagar Liquidación Semanal — ${bucket.seller_name}`,
 			size: "large",
@@ -441,16 +621,17 @@ class CimaComisionesPage {
 					fieldname: "notes_picker",
 					options: `
 						<p class="small text-muted mb-2">Marca las notas 100% cobradas que vas a liquidar hoy. Quedarán bloqueadas para evitar pagos duplicados.</p>
-						<div class="table-responsive" style="max-height:220px;overflow:auto;">
+						<div class="table-responsive" style="max-height:200px;overflow:auto;">
 							<table class="table table-bordered table-sm mb-0" style="font-size:12px;">
 								<thead><tr><th style="width:32px;"></th><th>Nota</th><th>Cliente</th><th>Cobro</th><th class="text-right">Comisión</th><th>Capture</th></tr></thead>
 								<tbody>${rowsHtml}</tbody>
 							</table>
 						</div>
+						${internalPickerHtml}
 					`,
 				},
 				{
-					label: `Descontar de avances abiertos (Disponible: $${openAdv.toFixed(2)})`,
+					label: `Descontar de avances en efectivo (Disponible: $${openAdv.toFixed(2)})`,
 					fieldname: "advance_deduction",
 					fieldtype: "Float",
 					default: Math.min(openAdv, Number(bucket.gross_commission_usd || 0)),
@@ -478,9 +659,12 @@ class CimaComisionesPage {
 			primary_action: async (values) => {
 				const selected = d.$wrapper.find("[data-pay-dn]:checked").toArray().map((el) => $(el).attr("data-pay-dn")).filter(Boolean);
 				if (!selected.length) return frappe.msgprint("Selecciona al menos una Nota de Entrega.");
+				const selectedInternal = d.$wrapper.find("[data-int-dn]:checked").toArray().map((el) => $(el).attr("data-int-dn")).filter(Boolean);
 				const gross = d.$wrapper.find("[data-pay-dn]:checked").toArray().reduce((acc, el) => acc + Number($(el).attr("data-pay-comm") || 0), 0);
-				const ded = openAdv > 0 ? Math.max(Number(values.advance_deduction || 0), 0) : 0;
-				const net = Math.max(gross - ded, 0);
+				const ded = openAdv > 0 ? Math.min(Math.max(Number(values.advance_deduction || 0), 0), openAdv, gross) : 0;
+				const intSelectedTotal = d.$wrapper.find("[data-int-dn]:checked").toArray().reduce((acc, el) => acc + Number($(el).attr("data-int-rem") || 0), 0);
+				const intApplied = Math.min(intSelectedTotal, Math.max(gross - ded, 0));
+				const net = Math.max(gross - ded - intApplied, 0);
 				const isCash = this.isCashMethod(values.payment_method);
 				const fileEl = d.$wrapper.find("#com-payout-proof-file")[0];
 				const file = fileEl && fileEl.files && fileEl.files[0];
@@ -502,6 +686,7 @@ class CimaComisionesPage {
 					args: {
 						seller_user: bucket.seller_user,
 						delivery_notes: JSON.stringify(selected),
+						internal_delivery_notes: JSON.stringify(selectedInternal),
 						payout_date: values.payout_date,
 						payment_method: values.payment_method,
 						period_from: this.filters.from_date,
@@ -514,11 +699,17 @@ class CimaComisionesPage {
 						create_journal_entry: values.create_journal_entry ? 1 : 0,
 					},
 					freeze: true,
-					freeze_message: "Registrando liquidación, gasto y borrador contable...",
+					freeze_message: "Registrando liquidación, cruces internos y borrador contable...",
 					callback: (r) => {
 						if (r.message?.ok) {
 							d.hide();
-							frappe.show_alert({ message: `Liquidación ${r.message.payout} registrada ($${Number(r.message.net_paid_usd).toFixed(2)} neto).`, indicator: "green" });
+							const intMsg = Number(r.message.internal_purchases_deducted_usd || 0) > 0
+								? ` · Compras internas cruzadas: -$${Number(r.message.internal_purchases_deducted_usd).toFixed(2)}`
+								: "";
+							frappe.show_alert({
+								message: `Liquidación ${r.message.payout} registrada ($${Number(r.message.net_paid_usd).toFixed(2)} neto${intMsg}).`,
+								indicator: "green",
+							});
 							this.loadDashboard();
 						}
 					},
@@ -529,23 +720,30 @@ class CimaComisionesPage {
 		const refreshSummary = () => {
 			const gross = d.$wrapper.find("[data-pay-dn]:checked").toArray().reduce((acc, el) => acc + Number($(el).attr("data-pay-comm") || 0), 0);
 			const ded = openAdv > 0 ? Math.min(Math.max(Number(d.get_value("advance_deduction") || 0), 0), openAdv, gross) : 0;
-			const net = Math.max(gross - ded, 0);
+			const intSelectedTotal = d.$wrapper.find("[data-int-dn]:checked").toArray().reduce((acc, el) => acc + Number($(el).attr("data-int-rem") || 0), 0);
+			const intApplied = Math.min(intSelectedTotal, Math.max(gross - ded, 0));
+			const net = Math.max(gross - ded - intApplied, 0);
 			const cash = this.isCashMethod(d.get_value("payment_method"));
 			d.$wrapper.find("#com-payout-proof-label").html(
 				net > 0.009 && !cash
 					? `Capture del pago al vendedor <span style="color:#dc2626;font-weight:700;">* (Obligatorio)</span>`
-					: `Capture del pago al vendedor <span class="text-muted">(Opcional)</span>`
+					: `Capture del pago al vendedor <span class="text-muted">(Opcional${net <= 0.009 ? " — cruce total sin transferencia" : ""})</span>`
 			);
 			d.fields_dict.live_summary.$wrapper.html(`
 				<div style="background:#ecfdf5;border:1px solid #10b981;border-radius:8px;padding:10px;">
-					<div>Comisión bruta seleccionada: <strong>$${gross.toFixed(2)}</strong>${ded > 0 ? ` · Avances descontados: <strong>-$${ded.toFixed(2)}</strong>` : ""}</div>
+					<div>
+						Comisión bruta: <strong>$${gross.toFixed(2)}</strong>
+						${ded > 0 ? ` · Avances: <strong>-$${ded.toFixed(2)}</strong>` : ""}
+						${intApplied > 0 ? ` · Compras internas: <strong>-$${intApplied.toFixed(2)}</strong>` : ""}
+					</div>
 					<div style="font-size:16px;font-weight:800;color:#065f46;margin-top:4px;">Neto a transferir al vendedor hoy: $${net.toFixed(2)}</div>
+					${intSelectedTotal > intApplied + 0.01 ? `<div class="small text-warning mt-1">Nota: Quedarán $${(intSelectedTotal - intApplied).toFixed(2)} de compras internas pendientes para la próxima semana.</div>` : ""}
 				</div>
 			`);
 		};
 
 		d.show();
-		d.$wrapper.on("change", "[data-pay-dn]", refreshSummary);
+		d.$wrapper.on("change", "[data-pay-dn], [data-int-dn]", refreshSummary);
 		d.fields_dict.payment_method.$input.on("change", refreshSummary);
 		if (d.fields_dict.advance_deduction) d.fields_dict.advance_deduction.$input.on("input change", refreshSummary);
 		d.$wrapper.on("change", "#com-payout-proof-file", (e) => {
@@ -556,18 +754,27 @@ class CimaComisionesPage {
 	}
 
 	openAdvanceDialog(preselectedSeller = "", suggestedCeiling = 0) {
-		const sellers = this.data?.config?.sellers || [];
+		const staff = this.data?.config?.staff_members?.length ? this.data.config.staff_members : (this.data?.config?.sellers || []);
 		const methods = this.data?.config?.payment_methods || ["Efectivo USD", "Pago Móvil / Bs", "Zelle", "Binance Pay"];
-		const sellerOptions = sellers.map((s) => s.user).join("\n");
+		const categories = this.data?.config?.advance_categories || [
+			"Almuerzo",
+			"Pasaje / Transporte",
+			"Adelanto de Comisión",
+			"Préstamo Personal",
+			"Otro",
+		];
+		const sellerOptions = staff.map((s) => s.user).join("\n");
+		const defaultCat = suggestedCeiling > 0 ? "Adelanto de Comisión" : "Almuerzo";
 		const d = new frappe.ui.Dialog({
-			title: "Registrar Avance / Adelanto de Comisión",
+			title: "Registrar Avance Equipo (Almuerzo, Pasaje, Adelanto)",
 			fields: [
 				{
 					fieldtype: "HTML",
 					fieldname: "hint",
-					options: `<div class="alert alert-info small mb-2">Este avance quedará como saldo por descontar automáticamente en la próxima liquidación semanal cuando las notas se paguen al 100%.${suggestedCeiling > 0 ? `<br><strong>Tope proporcional sugerido sobre abonos parciales: $${suggestedCeiling.toFixed(2)}</strong>` : ""}</div>`,
+					options: `<div class="alert alert-info small mb-2">Este avance quedará registrado en la <strong>Cuenta por Cobrar del Equipo</strong> y se descontará automáticamente por FIFO en la próxima liquidación de comisiones.${suggestedCeiling > 0 ? `<br><strong>Tope proporcional sugerido sobre abonos parciales: $${suggestedCeiling.toFixed(2)}</strong>` : ""}</div>`,
 				},
-				{ label: "Vendedor", fieldname: "seller_user", fieldtype: "Select", options: sellerOptions, default: preselectedSeller || (sellers[0]?.user || ""), reqd: 1 },
+				{ label: "Miembro del Equipo / Vendedor", fieldname: "seller_user", fieldtype: "Select", options: sellerOptions, default: preselectedSeller || (staff[0]?.user || ""), reqd: 1 },
+				{ label: "Concepto / Motivo", fieldname: "advance_category", fieldtype: "Select", options: categories.join("\n"), default: defaultCat, reqd: 1 },
 				{ label: "Monto del Avance (USD)", fieldname: "amount_usd", fieldtype: "Float", default: suggestedCeiling > 0 ? suggestedCeiling : 0, reqd: 1 },
 				{ label: "Fecha del Avance", fieldname: "payout_date", fieldtype: "Date", default: frappe.datetime.get_today(), reqd: 1 },
 				{ label: "Método de Pago", fieldname: "payment_method", fieldtype: "Select", options: methods.join("\n"), default: methods[0], reqd: 1 },
@@ -583,7 +790,7 @@ class CimaComisionesPage {
 					`,
 				},
 				{ label: "Crear borrador de Asiento Contable (Journal Entry)", fieldname: "create_journal_entry", fieldtype: "Check", default: 1 },
-				{ label: "Motivo / Nota", fieldname: "notes", fieldtype: "Small Text", default: "Avance de comisión sobre abonos parciales" },
+				{ label: "Detalle / Nota", fieldname: "notes", fieldtype: "Small Text", default: `Avance: ${defaultCat}` },
 			],
 			primary_action_label: "Registrar Avance",
 			primary_action: async (values) => {
@@ -607,6 +814,7 @@ class CimaComisionesPage {
 					method: "cima_ve.api.commissions.create_commission_advance",
 					args: {
 						seller_user: values.seller_user,
+						advance_category: values.advance_category || "Otro",
 						amount_usd: amt,
 						payout_date: values.payout_date,
 						payment_method: values.payment_method,
@@ -617,11 +825,14 @@ class CimaComisionesPage {
 						create_journal_entry: values.create_journal_entry ? 1 : 0,
 					},
 					freeze: true,
-					freeze_message: "Registrando avance de comisión...",
+					freeze_message: "Registrando avance del equipo...",
 					callback: (r) => {
 						if (r.message?.ok) {
 							d.hide();
-							frappe.show_alert({ message: `Avance ${r.message.payout} registrado por $${amt.toFixed(2)}.`, indicator: "green" });
+							frappe.show_alert({
+								message: `Avance (${values.advance_category}) ${r.message.payout} registrado por $${amt.toFixed(2)}.`,
+								indicator: "green",
+							});
 							this.loadDashboard();
 						}
 					},
@@ -636,6 +847,13 @@ class CimaComisionesPage {
 		};
 		d.show();
 		d.fields_dict.payment_method.$input.on("change", syncLabel);
+		d.fields_dict.advance_category.$input.on("change", () => {
+			const cat = d.get_value("advance_category") || "";
+			const curNote = String(d.get_value("notes") || "").trim();
+			if (!curNote || curNote.startsWith("Avance:")) {
+				d.set_value("notes", `Avance: ${cat}`);
+			}
+		});
 		syncLabel();
 	}
 

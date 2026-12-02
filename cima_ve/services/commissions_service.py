@@ -14,6 +14,14 @@ PAYOUT_TYPE_SETTLEMENT = "Liquidación Semanal"
 PAYOUT_TYPE_ADVANCE = "Avance"
 VALID_PAYOUT_TYPES = (PAYOUT_TYPE_SETTLEMENT, PAYOUT_TYPE_ADVANCE)
 VALID_PAYOUT_STATUSES = ("Pagada", "Anulada")
+COMMISSION_OFFSET_METHOD = "Cruce con Comisiones"
+ADVANCE_CATEGORIES = (
+    "Almuerzo",
+    "Pasaje / Transporte",
+    "Adelanto de Comisión",
+    "Préstamo Personal",
+    "Otro",
+)
 
 
 def _to_iso_date(value: str | date | None) -> str:
@@ -291,8 +299,9 @@ def compute_payout_settlement(
     selected_notes: list[dict],
     open_advances: list[dict],
     requested_advance_deduction: float | None = None,
+    selected_internal_notes: list[dict] | None = None,
 ) -> dict:
-    """Calcula la liquidación de comisiones y el descuento FIFO de avances abiertos del vendedor."""
+    """Calcula la liquidación de comisiones, descuento FIFO de avances abiertos y cruce FIFO de compras internas al mayor."""
     if not selected_notes:
         raise ValueError("Debes seleccionar al menos una Nota de Entrega cobrada para liquidar.")
 
@@ -342,16 +351,133 @@ def compute_payout_settlement(
             remaining_to_deduct = round(max(remaining_to_deduct - take, 0.0), 2)
 
     total_deducted = round(sum(d["deducted_amount_usd"] for d in deductions), 2)
-    net_paid = round(max(gross - total_deducted, 0.0), 2)
+    remaining_comm_for_internal = round(max(gross - total_deducted, 0.0), 2)
+
+    # Apply FIFO commission offset to selected pending internal purchase Delivery Notes
+    internal_candidates = [
+        n for n in (selected_internal_notes or [])
+        if float(n.get("remaining_amount") or 0.0) > 0.009
+    ]
+    internal_candidates.sort(
+        key=lambda n: (_to_iso_date(n.get("posting_date")), str(n.get("delivery_note") or n.get("name") or ""))
+    )
+    internal_deductions: list[dict] = []
+    for inote in internal_candidates:
+        if remaining_comm_for_internal <= 0.009:
+            break
+        rem_note = round(float(inote.get("remaining_amount") or 0.0), 2)
+        apply_amt = round(min(rem_note, remaining_comm_for_internal), 2)
+        if apply_amt > 0:
+            internal_deductions.append(
+                {
+                    "delivery_note": str(inote.get("delivery_note") or inote.get("name") or "").strip(),
+                    "posting_date": _to_iso_date(inote.get("posting_date")),
+                    "customer": str(inote.get("customer") or "").strip(),
+                    "note_total_usd": round(float(inote.get("total_to_pay") or inote.get("amount") or rem_note), 2),
+                    "applied_amount_usd": apply_amt,
+                }
+            )
+            remaining_comm_for_internal = round(max(remaining_comm_for_internal - apply_amt, 0.0), 2)
+
+    internal_deducted_total = round(sum(d["applied_amount_usd"] for d in internal_deductions), 2)
+    net_paid = round(max(gross - total_deducted - internal_deducted_total, 0.0), 2)
 
     return {
         "gross_commission_usd": gross,
         "advances_deducted_usd": total_deducted,
+        "internal_purchases_deducted_usd": internal_deducted_total,
         "net_paid_usd": net_paid,
         "paid_usd_portion": usd_part,
         "paid_bs_usd_equiv": bs_usd_equiv,
         "paid_bs_amount": bs_amount,
         "deductions": deductions,
+        "internal_deductions": internal_deductions,
+    }
+
+
+def build_staff_receivables_summary(
+    staff_members: list[dict],
+    open_advances: list[dict],
+    internal_pending_by_customer: dict[str, list[dict]],
+    payable_by_seller: list[dict],
+) -> dict:
+    """Construye la Cuenta por Cobrar Equipo combinando avances en efectivo (almuerzo/pasaje/adelantos)
+    y notas de entrega internas pendientes al mayor, junto con la comisión disponible para cruzar.
+    """
+    adv_by_user: dict[str, list[dict]] = {}
+    for adv in open_advances or []:
+        if (adv.get("status") or "Pagada") != "Pagada":
+            continue
+        rem = round(float(adv.get("advance_remaining_usd") or 0.0), 2)
+        if rem <= 0.009:
+            continue
+        ukey = str(adv.get("seller_user") or "").strip().lower()
+        if ukey:
+            adv_by_user.setdefault(ukey, []).append(adv)
+
+    comm_by_user: dict[str, float] = {
+        str(b.get("seller_user") or "").strip().lower(): round(float(b.get("gross_commission_usd") or 0.0), 2)
+        for b in (payable_by_seller or [])
+        if b.get("seller_user")
+    }
+
+    rows: list[dict] = []
+    total_adv = 0.0
+    total_int = 0.0
+
+    for st in staff_members or []:
+        user = str(st.get("user") or st.get("staff_user") or "").strip()
+        if not user:
+            continue
+        ukey = user.lower()
+        name = str(st.get("fullname") or st.get("staff_name") or user).strip()
+        linked_cust = str(st.get("linked_customer") or "").strip()
+        linked_cust_name = str(st.get("linked_customer_name") or linked_cust).strip()
+
+        u_advs = adv_by_user.get(ukey, [])
+        adv_total = round(sum(float(a.get("advance_remaining_usd") or 0.0) for a in u_advs), 2)
+        by_cat: dict[str, float] = {}
+        for a in u_advs:
+            cat = (a.get("advance_category") or "Adelanto de Comisión").strip() or "Adelanto de Comisión"
+            by_cat[cat] = round(by_cat.get(cat, 0.0) + float(a.get("advance_remaining_usd") or 0.0), 2)
+
+        int_notes = list(internal_pending_by_customer.get(linked_cust, [])) if linked_cust else []
+        int_notes.sort(key=lambda n: (_to_iso_date(n.get("posting_date")), str(n.get("delivery_note") or n.get("name") or "")))
+        int_total = round(sum(float(n.get("remaining_amount") or 0.0) for n in int_notes), 2)
+
+        debt_total = round(adv_total + int_total, 2)
+        avail_comm = comm_by_user.get(ukey, 0.0)
+        net_pos = round(avail_comm - debt_total, 2)
+
+        total_adv += adv_total
+        total_int += int_total
+        rows.append(
+            {
+                "staff_user": user,
+                "staff_name": name,
+                "linked_customer": linked_cust,
+                "linked_customer_name": linked_cust_name,
+                "open_advances_usd": adv_total,
+                "open_advances_count": len(u_advs),
+                "advances_by_category": by_cat,
+                "open_advances": u_advs,
+                "internal_notes": int_notes,
+                "internal_notes_count": len(int_notes),
+                "internal_debt_usd": int_total,
+                "total_debt_usd": debt_total,
+                "available_commission_usd": avail_comm,
+                "net_position_usd": net_pos,
+            }
+        )
+
+    rows.sort(key=lambda r: (r["total_debt_usd"], r["available_commission_usd"], r["staff_name"].lower()), reverse=True)
+    return {
+        "rows": rows,
+        "totals": {
+            "total_open_advances_usd": round(total_adv, 2),
+            "total_internal_debt_usd": round(total_int, 2),
+            "total_staff_debt_usd": round(total_adv + total_int, 2),
+        },
     }
 
 
@@ -471,9 +597,23 @@ def resolve_commission_accounts(payment_method: str, accounts: list[dict]) -> di
     if not bank_acc and cash_bank:
         bank_acc = cash_bank[0]["name"]
 
+    receivable_acc = next(
+        (
+            a["name"]
+            for a in clean_accounts
+            if (a.get("account_type") or "") == "Receivable"
+            or (
+                (a.get("root_type") or "") == "Asset"
+                and any(k in (a.get("account_name") or a["name"]).lower() for k in ("por cobrar", "debtor", "deudor"))
+            )
+        ),
+        "",
+    ) or advance_acc
+
     return {
         "expense_account": expense_acc,
         "advance_account": advance_acc,
+        "receivable_account": receivable_acc,
         "payment_account": bank_acc,
     }
 
@@ -483,6 +623,7 @@ def build_commission_receipt_html(payout: dict) -> str:
     esc = html.escape
     p_name = esc(str(payout.get("name") or ""))
     p_type = esc(str(payout.get("payout_type") or PAYOUT_TYPE_SETTLEMENT))
+    adv_cat = esc(str(payout.get("advance_category") or "").strip())
     seller = esc(str(payout.get("seller_name") or payout.get("seller_user") or ""))
     p_date = esc(str(payout.get("payout_date") or ""))
     period = (
@@ -494,6 +635,7 @@ def build_commission_receipt_html(payout: dict) -> str:
     ref = esc(str(payout.get("reference") or "—"))
     gross = float(payout.get("gross_commission_usd") or 0.0)
     deducted = float(payout.get("advances_deducted_usd") or 0.0)
+    int_deducted = float(payout.get("internal_purchases_deducted_usd") or 0.0)
     net = float(payout.get("net_paid_usd") or 0.0)
     bs_amt = float(payout.get("paid_bs_amount") or 0.0)
 
@@ -528,9 +670,16 @@ def build_commission_receipt_html(payout: dict) -> str:
         f"<li>Avance <strong>{esc(str(d.get('advance_payout') or ''))}</strong>: -${float(d.get('deducted_amount_usd') or 0):.2f}</li>"
         for d in (payout.get("deducted_advances") or [])
     )
-    ded_section = f"<div style='margin-top:12px;font-size:12px;'><strong>Avances descontados:</strong><ul>{ded_rows}</ul></div>" if ded_rows else ""
+    ded_section = f"<div style='margin-top:12px;font-size:12px;'><strong>Avances en efectivo descontados:</strong><ul>{ded_rows}</ul></div>" if ded_rows else ""
+
+    int_rows = "".join(
+        f"<li>Nota interna <strong>{esc(str(d.get('delivery_note') or ''))}</strong> ({esc(str(d.get('posting_date') or ''))}): -${float(d.get('applied_amount_usd') or 0):.2f}</li>"
+        for d in (payout.get("deducted_internal_notes") or [])
+    )
+    int_section = f"<div style='margin-top:12px;font-size:12px;'><strong>Compras internas al mayor compensadas:</strong><ul>{int_rows}</ul></div>" if int_rows else ""
 
     bs_line = f"<div><strong>Equivalente / Porción en Bs:</strong> Bs. {bs_amt:,.2f}</div>" if bs_amt > 0 else ""
+    cat_line = f"<br><strong>Concepto:</strong> {adv_cat}" if adv_cat else ""
 
     return f"""<!DOCTYPE html>
 <html lang="es">
@@ -541,14 +690,16 @@ def build_commission_receipt_html(payout: dict) -> str:
     <div style="font-size:12px;color:#cbd5e1;margin-top:4px;">Documento: {p_name} · Fecha de pago: {p_date}</div>
   </div>
   <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:14px;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;">
-    <div><strong>Vendedor:</strong> {seller}<br><strong>Período:</strong> {period}</div>
+    <div><strong>Persona / Vendedor:</strong> {seller}<br><strong>Período:</strong> {period}{cat_line}</div>
     <div><strong>Método:</strong> {method}<br><strong>Referencia:</strong> {ref}</div>
   </div>
   {items_section}
   {ded_section}
+  {int_section}
   <div style="margin-top:16px;padding:14px;background:#ecfdf5;border:1px solid #10b981;border-radius:8px;font-size:14px;">
     {"<div><strong>Comisión bruta ganada:</strong> $" + f"{gross:.2f}</div>" if gross > 0 else ""}
-    {"<div><strong>Avances descontados:</strong> -$" + f"{deducted:.2f}</div>" if deducted > 0 else ""}
+    {"<div><strong>Avances en efectivo descontados:</strong> -$" + f"{deducted:.2f}</div>" if deducted > 0 else ""}
+    {"<div><strong>Compras internas al mayor descontadas:</strong> -$" + f"{int_deducted:.2f}</div>" if int_deducted > 0 else ""}
     <div style="font-size:17px;font-weight:800;color:#065f46;margin-top:4px;">Neto transferido al vendedor: ${net:.2f}</div>
     {bs_line}
   </div>
