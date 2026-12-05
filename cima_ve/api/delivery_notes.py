@@ -1484,10 +1484,17 @@ def _get_delivery_notes(
 
     from cima_ve.services.reconciliation_service import DESTINATION_BANKS
 
+    user_roles = set(frappe.get_roles(current_user) or [])
+    can_process_warranty = bool(
+        is_admin
+        or user_roles.intersection({"System Manager", "Accounts Manager", "Sales Manager", "Stock Manager", "Almacén CIMA", "Cima POS Tablet"})
+    )
+
     summarized["config"] = {
         "is_admin": is_admin,
         "is_shared_pos": is_shared_pos,
         "can_filter_sellers": can_view_all,
+        "can_process_warranty": can_process_warranty,
         "show_financials": not is_shared_pos,
         "current_user": current_user,
         "iva_rate": iva_rate,
@@ -1607,6 +1614,265 @@ def update_delivery_note_payment_method(delivery_note: str, payment_method: str)
             frappe.db.set_value("Cima Payment Receipt", row["parent"], rec_updates)
 
     return {"ok": True, "delivery_note": dn_name, "old_method": old_method, "payment_method": new_method}
+
+
+WARRANTY_ALLOWED_ROLES = [
+    "System Manager",
+    "Accounts Manager",
+    "Sales Manager",
+    "Stock Manager",
+    "Almacén CIMA",
+    "Cima POS Tablet",
+]
+WARRANTY_WAREHOUSE_NAME = "Garantías / Defectuosos"
+
+
+def _ensure_warranty_warehouse(company: str) -> str:
+    import frappe
+    from cima_ve.services.delivery_note_service import is_warranty_warehouse_name
+
+    existing = frappe.get_all(
+        "Warehouse",
+        filters={"company": company, "is_group": 0, "disabled": 0},
+        fields=["name", "warehouse_name"],
+        limit_page_length=100,
+    ) or []
+    for wh in existing:
+        if is_warranty_warehouse_name(wh.get("warehouse_name") or wh.get("name")):
+            return wh["name"]
+
+    parent_groups = frappe.get_all(
+        "Warehouse",
+        filters={"company": company, "is_group": 1},
+        pluck="name",
+        order_by="lft asc",
+        limit_page_length=5,
+    ) or []
+    parent_wh = parent_groups[0] if parent_groups else None
+
+    wh_doc = frappe.get_doc(
+        {
+            "doctype": "Warehouse",
+            "warehouse_name": WARRANTY_WAREHOUSE_NAME,
+            "company": company,
+            "parent_warehouse": parent_wh,
+            "is_group": 0,
+        }
+    )
+    wh_doc.flags.ignore_permissions = True
+    wh_doc.insert(ignore_permissions=True)
+    return wh_doc.name
+
+
+@whitelist()
+def register_warranty_exchange(
+    delivery_note: str,
+    item_code: str,
+    qty: float | str = 1,
+    reason: str = "",
+    replacement_item_code: str = "",
+) -> dict:
+    """Registra un cambio por garantía sobre una Nota de Entrega sin alterar pagos, facturas ni comisiones:
+    - Mismo modelo (1 a 1): Material Transfer de Almacén Principal -> Garantías / Defectuosos
+      (descuenta 1 unidad buena entregada al cliente e ingresa 1 unidad dañada al almacén de garantías).
+    - Otro modelo: Material Issue del reemplazo desde Almacén Principal + Material Receipt del dañado en Garantías / Defectuosos.
+    """
+    import frappe
+    from frappe.utils import today
+    from cima_ve.services.delivery_note_service import (
+        build_warranty_receipt_html,
+        validate_warranty_exchange_input,
+    )
+
+    current_user = frappe.session.user
+    if not current_user or current_user == "Guest":
+        frappe.throw("Debes iniciar sesión para registrar garantías.", frappe.PermissionError)
+    frappe.only_for(WARRANTY_ALLOWED_ROLES)
+
+    dn_name = (delivery_note or "").strip()
+    if not dn_name or not frappe.db.exists("Delivery Note", dn_name):
+        frappe.throw("No existe la Nota de Entrega indicada.")
+    dn = frappe.get_doc("Delivery Note", dn_name)
+    if dn.docstatus != 1 or (getattr(dn, "ve_ne_estado", "") or "") == "Cancelada":
+        frappe.throw("Solo se pueden registrar garantías sobre Notas de Entrega activas (no canceladas).")
+
+    dn_items = [
+        {
+            "item_code": getattr(row, "item_code", ""),
+            "item_name": getattr(row, "item_name", ""),
+            "qty": float(getattr(row, "qty", 0) or 0),
+            "warehouse": getattr(row, "warehouse", ""),
+            "incoming_rate": float(getattr(row, "incoming_rate", 0) or 0),
+        }
+        for row in (getattr(dn, "items", None) or [])
+    ]
+    try:
+        plan = validate_warranty_exchange_input(
+            dn_items,
+            item_code=item_code,
+            qty=qty,
+            replacement_item_code=replacement_item_code,
+            reason=reason,
+        )
+    except ValueError as exc:
+        frappe.throw(str(exc))
+
+    company = dn.company
+    source_wh = (plan["source_warehouse"] or getattr(dn, "set_warehouse", "") or "").strip()
+    if not source_wh:
+        whs = frappe.get_all("Warehouse", filters={"company": company, "is_group": 0, "disabled": 0}, pluck="name", limit_page_length=1)
+        source_wh = whs[0] if whs else ""
+    if not source_wh:
+        frappe.throw("No se pudo determinar el almacén principal para entregar el reemplazo.")
+
+    repl_code = plan["replacement_item_code"]
+    if not plan["is_same_model"] and not frappe.db.exists("Item", repl_code):
+        frappe.throw(f"No existe el producto de reemplazo '{repl_code}'.")
+    repl_name = (
+        plan["item_name"]
+        if plan["is_same_model"]
+        else (frappe.db.get_value("Item", repl_code, "item_name") or repl_code)
+    )
+
+    avail_qty = float(
+        frappe.db.get_value("Bin", {"item_code": repl_code, "warehouse": source_wh}, "actual_qty") or 0.0
+    )
+    if avail_qty + 1e-6 < plan["qty"]:
+        frappe.throw(
+            f"Stock insuficiente en {source_wh} para entregar el reemplazo '{repl_name}': "
+            f"disponible {avail_qty:g}, requerido {plan['qty']:g}."
+        )
+
+    is_admin_or_sysmgr = current_user == "Administrator" or "System Manager" in (frappe.get_roles(current_user) or [])
+    if not is_admin_or_sysmgr:
+        frappe.set_user("Administrator")
+
+    stock_entries: list[str] = []
+    try:
+        warranty_wh = _ensure_warranty_warehouse(company)
+        remark_base = (
+            f"Cambio por garantía — Cliente: {dn.customer_name or dn.customer} — "
+            f"Nota: {dn.name} — Falla: {plan['reason']} (por {current_user})"
+        )
+
+        if plan["is_same_model"]:
+            ste = frappe.get_doc(
+                {
+                    "doctype": "Stock Entry",
+                    "stock_entry_type": "Material Transfer",
+                    "purpose": "Material Transfer",
+                    "company": company,
+                    "posting_date": today(),
+                    "remarks": remark_base,
+                    "items": [
+                        {
+                            "item_code": plan["item_code"],
+                            "qty": plan["qty"],
+                            "s_warehouse": source_wh,
+                            "t_warehouse": warranty_wh,
+                        }
+                    ],
+                }
+            )
+            ste.flags.ignore_permissions = True
+            ste.insert(ignore_permissions=True)
+            ste.submit()
+            stock_entries.append(ste.name)
+        else:
+            # 1) Deliver replacement from main warehouse
+            ste_out = frappe.get_doc(
+                {
+                    "doctype": "Stock Entry",
+                    "stock_entry_type": "Material Issue",
+                    "purpose": "Material Issue",
+                    "company": company,
+                    "posting_date": today(),
+                    "remarks": f"{remark_base} [Salida reemplazo: {repl_code}]",
+                    "items": [
+                        {
+                            "item_code": repl_code,
+                            "qty": plan["qty"],
+                            "s_warehouse": source_wh,
+                        }
+                    ],
+                }
+            )
+            ste_out.flags.ignore_permissions = True
+            ste_out.insert(ignore_permissions=True)
+            ste_out.submit()
+            stock_entries.append(ste_out.name)
+
+            # 2) Receive defective unit into warranty warehouse
+            val_rate = plan["incoming_rate"] or float(
+                frappe.db.get_value("Bin", {"item_code": plan["item_code"], "warehouse": source_wh}, "valuation_rate")
+                or frappe.db.get_value("Item", plan["item_code"], "valuation_rate")
+                or 0.0
+            )
+            in_item: dict = {
+                "item_code": plan["item_code"],
+                "qty": plan["qty"],
+                "t_warehouse": warranty_wh,
+            }
+            if val_rate > 0:
+                in_item["basic_rate"] = val_rate
+            else:
+                in_item["allow_zero_valuation_rate"] = 1
+
+            ste_in = frappe.get_doc(
+                {
+                    "doctype": "Stock Entry",
+                    "stock_entry_type": "Material Receipt",
+                    "purpose": "Material Receipt",
+                    "company": company,
+                    "posting_date": today(),
+                    "remarks": f"{remark_base} [Ingreso defectuoso: {plan['item_code']}]",
+                    "items": [in_item],
+                }
+            )
+            ste_in.flags.ignore_permissions = True
+            ste_in.insert(ignore_permissions=True)
+            ste_in.submit()
+            stock_entries.append(ste_in.name)
+
+        dn.flags.ignore_permissions = True
+        dn.add_comment(
+            "Comment",
+            f"🔁 Cambio por Garantía registrado por {current_user} el {today()}: "
+            f"Devuelto {plan['qty']:g}x {plan['item_name']} ({plan['item_code']}) -> {warranty_wh} | "
+            f"Entregado {plan['qty']:g}x {repl_name} ({repl_code}) desde {source_wh} | "
+            f"Falla: {plan['reason']} | Mov. Stock: {', '.join(stock_entries)}",
+        )
+    finally:
+        if not is_admin_or_sysmgr:
+            frappe.set_user(current_user)
+
+    processed_name = frappe.utils.get_fullname(current_user) or current_user
+    receipt_html = build_warranty_receipt_html(
+        delivery_note=dn.name,
+        customer_name=dn.customer_name or dn.customer,
+        exchange_date=str(today()),
+        processed_by=processed_name,
+        returned_item_code=plan["item_code"],
+        returned_item_name=plan["item_name"],
+        replacement_item_code=repl_code,
+        replacement_item_name=repl_name,
+        qty=plan["qty"],
+        reason=plan["reason"],
+        source_warehouse=source_wh,
+        warranty_warehouse=warranty_wh,
+        stock_entries=stock_entries,
+        is_same_model=plan["is_same_model"],
+    )
+
+    return {
+        "ok": True,
+        "delivery_note": dn.name,
+        "is_same_model": plan["is_same_model"],
+        "source_warehouse": source_wh,
+        "warranty_warehouse": warranty_wh,
+        "stock_entries": stock_entries,
+        "html": receipt_html,
+    }
 
 
 @whitelist()

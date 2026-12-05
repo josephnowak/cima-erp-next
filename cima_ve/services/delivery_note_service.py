@@ -1526,3 +1526,166 @@ def build_payment_registered_whatsapp_payload(
         "screenshot_url": clean_screenshot,
         "message": "\n".join(lines),
     }
+
+
+def is_warranty_warehouse_name(name: str | None) -> bool:
+    """Devuelve True si el nombre del almacén corresponde al almacén de Garantías / Defectuosos."""
+    low = " ".join(str(name or "").strip().lower().split())
+    return any(tok in low for tok in ("garant", "defect", "dañad", "danad", "merma"))
+
+
+def validate_warranty_exchange_input(
+    dn_items: list[dict],
+    item_code: str,
+    qty: float | str,
+    replacement_item_code: str = "",
+    reason: str = "",
+) -> dict:
+    """Valida los parámetros de un cambio por garantía sobre una Nota de Entrega."""
+    clean_item = str(item_code or "").strip()
+    if not clean_item:
+        raise ValueError("Debes seleccionar el producto devuelto por garantía.")
+
+    try:
+        qty_val = round(float(qty or 0.0), 4)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("La cantidad a cambiar debe ser numérica.") from exc
+    if qty_val <= 0:
+        raise ValueError("La cantidad a cambiar por garantía debe ser mayor a 0.")
+
+    clean_reason = str(reason or "").strip()
+    if len(clean_reason) < 3:
+        raise ValueError("Indica el motivo o falla reportada por el cliente (mínimo 3 caracteres).")
+
+    sold_qty = 0.0
+    matched_item_name = clean_item
+    matched_warehouse = ""
+    matched_rate = 0.0
+    for row in dn_items or []:
+        code = str(row.get("item_code") or "").strip()
+        if code == clean_item:
+            sold_qty += float(row.get("qty") or 0.0)
+            matched_item_name = str(row.get("item_name") or matched_item_name).strip()
+            if not matched_warehouse and row.get("warehouse"):
+                matched_warehouse = str(row.get("warehouse") or "").strip()
+            if matched_rate <= 0 and float(row.get("incoming_rate") or 0.0) > 0:
+                matched_rate = float(row.get("incoming_rate") or 0.0)
+    if sold_qty <= 0:
+        raise ValueError(f"El producto '{clean_item}' no figura en esta Nota de Entrega.")
+    if qty_val > sold_qty + 1e-6:
+        raise ValueError(
+            f"No puedes cambiar {qty_val:g} unidad(es) de '{clean_item}'; en esta nota se despacharon {sold_qty:g}."
+        )
+
+    clean_repl = str(replacement_item_code or "").strip() or clean_item
+    return {
+        "item_code": clean_item,
+        "item_name": matched_item_name,
+        "qty": qty_val,
+        "sold_qty": sold_qty,
+        "replacement_item_code": clean_repl,
+        "is_same_model": clean_repl == clean_item,
+        "reason": clean_reason,
+        "source_warehouse": matched_warehouse,
+        "incoming_rate": matched_rate,
+    }
+
+
+def build_warranty_receipt_html(
+    *,
+    delivery_note: str,
+    customer_name: str,
+    exchange_date: str,
+    processed_by: str,
+    returned_item_code: str,
+    returned_item_name: str,
+    replacement_item_code: str,
+    replacement_item_name: str,
+    qty: float,
+    reason: str,
+    source_warehouse: str,
+    warranty_warehouse: str,
+    stock_entries: list[str],
+    is_same_model: bool = True,
+) -> str:
+    """Genera un Comprobante de Cambio por Garantía imprimible (HTML) para entregar o enviar al cliente."""
+    esc = html.escape
+    mode_label = "Cambio 1 a 1 (Mismo modelo)" if is_same_model else "Cambio por modelo diferente"
+    ste_txt = ", ".join(esc(s) for s in (stock_entries or []) if s) or "—"
+    return f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Comprobante de Garantía — {esc(delivery_note)}</title>
+  <style>
+    body {{ font-family: Arial, Helvetica, sans-serif; color: #1e293b; max-width: 760px; margin: 20px auto; padding: 16px; }}
+    .hdr {{ background: #1c2532; color: #fff; padding: 16px 20px; border-radius: 10px; border-bottom: 4px solid #06c686; display: flex; justify-content: space-between; align-items: center; gap: 12px; }}
+    .box {{ background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-top: 14px; font-size: 13px; }}
+    table {{ width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 13px; }}
+    th, td {{ border: 1px solid #cbd5e1; padding: 8px; text-align: left; }}
+    th {{ background: #f1f5f9; }}
+    .signs {{ display: flex; justify-content: space-between; gap: 24px; margin-top: 44px; }}
+    .sign-col {{ flex: 1; text-align: center; border-top: 1px solid #475569; padding-top: 6px; font-size: 12px; color: #475569; }}
+    .no-print {{ margin-top: 16px; text-align: right; }}
+    @media print {{ .no-print {{ display: none; }} body {{ margin: 0; }} }}
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <div style="font-size:18px;font-weight:800;">CIMA ELECTRONIC VE</div>
+      <div style="font-size:13px;color:#cbd5e1;">Comprobante de Cambio por Garantía</div>
+    </div>
+    <div style="text-align:right;font-size:12px;">
+      <div><strong>Nota original:</strong> {esc(delivery_note)}</div>
+      <div><strong>Fecha cambio:</strong> {esc(exchange_date)}</div>
+    </div>
+  </div>
+
+  <div class="box">
+    <div><strong>Cliente:</strong> {esc(customer_name)}</div>
+    <div><strong>Modalidad:</strong> {esc(mode_label)} · <strong>Mov. Inventario:</strong> {ste_txt}</div>
+    <div><strong>Procesado por:</strong> {esc(processed_by)}</div>
+    <div style="margin-top:6px;"><strong>Falla / Motivo reportado:</strong> {esc(reason)}</div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Movimiento</th>
+        <th>Producto</th>
+        <th style="text-align:center;">Cantidad</th>
+        <th>Almacén</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Equipo devuelto (defectuoso)</strong></td>
+        <td>{esc(returned_item_name)} <span style="color:#64748b;">({esc(returned_item_code)})</span></td>
+        <td style="text-align:center;"><strong>{qty:g}</strong></td>
+        <td>{esc(warranty_warehouse)}</td>
+      </tr>
+      <tr>
+        <td><strong>Equipo entregado (reemplazo)</strong></td>
+        <td>{esc(replacement_item_name)} <span style="color:#64748b;">({esc(replacement_item_code)})</span></td>
+        <td style="text-align:center;"><strong>{qty:g}</strong></td>
+        <td>{esc(source_warehouse)}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="box" style="background:#ecfdf5;border-color:#a7f3d0;color:#065f46;font-size:12px;">
+    <strong>Nota administrativa:</strong> Este cambio por garantía actualiza únicamente el inventario físico (salida de unidad buena / ingreso de unidad defectuosa en almacén de garantías). No genera cobro adicional ni altera la venta original.
+  </div>
+
+  <div class="signs">
+    <div class="sign-col">Entregado por CIMA Electronic</div>
+    <div class="sign-col">Recibido conforme por Cliente ({esc(customer_name)})</div>
+  </div>
+
+  <div class="no-print">
+    <button onclick="window.print()" style="background:#0d9488;color:#fff;border:none;padding:8px 16px;border-radius:6px;font-weight:700;cursor:pointer;">🖨️ Imprimir / Guardar PDF</button>
+  </div>
+</body>
+</html>"""

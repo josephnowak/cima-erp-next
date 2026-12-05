@@ -293,13 +293,19 @@ def get_seller_bootstrap() -> dict:
         order_by="name asc",
         limit_page_length=50,
     )
-    warehouses = frappe.get_all(
+    raw_warehouses = frappe.get_all(
         "Warehouse",
         filters={"is_group": 0, "disabled": 0},
         fields=["name", "warehouse_name", "company"],
         order_by="name asc",
         limit_page_length=50,
     )
+    from cima_ve.services.delivery_note_service import is_warranty_warehouse_name
+
+    warehouses = [
+        w for w in raw_warehouses
+        if not is_warranty_warehouse_name(w.get("warehouse_name") or w.get("name"))
+    ] or raw_warehouses
 
     preferred_pl = next(
         (pl["name"] for pl in price_lists if "detal usd" in pl["name"].lower()),

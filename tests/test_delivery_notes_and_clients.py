@@ -1824,6 +1824,114 @@ class DeliveryNotePermissionTests(unittest.TestCase):
         self.assertIn("Saldo Pendiente Real", ne_js)
         self.assertIn("data-show-all-client", ne_js)
 
+    def test_warranty_exchange_validation_receipt_and_api(self) -> None:
+        import pathlib
+        from cima_ve.api import delivery_notes as dn_api
+        from cima_ve.services.delivery_note_service import (
+            build_warranty_receipt_html,
+            is_warranty_warehouse_name,
+            validate_warranty_exchange_input,
+        )
+
+        self.assertTrue(is_warranty_warehouse_name("Garantías / Defectuosos - CEV"))
+        self.assertFalse(is_warranty_warehouse_name("Almacén Principal White Point - CEV"))
+
+        items = [{"item_code": "CARG-20W", "item_name": "Cargador 20W", "qty": 2, "warehouse": "Almacén Principal White Point - CEV", "incoming_rate": 4.5}]
+        plan = validate_warranty_exchange_input(items, "CARG-20W", 1, reason="No carga el equipo")
+        self.assertTrue(plan["is_same_model"])
+        self.assertEqual(plan["qty"], 1.0)
+
+        plan_other = validate_warranty_exchange_input(items, "CARG-20W", 1, replacement_item_code="CARG-25W", reason="Sin stock mismo modelo")
+        self.assertFalse(plan_other["is_same_model"])
+        self.assertEqual(plan_other["replacement_item_code"], "CARG-25W")
+
+        with self.assertRaises(ValueError):
+            validate_warranty_exchange_input(items, "CARG-20W", 3, reason="Excede cantidad")
+        with self.assertRaises(ValueError):
+            validate_warranty_exchange_input(items, "CARG-20W", 1, reason="no")
+        with self.assertRaises(ValueError):
+            validate_warranty_exchange_input(items, "OTRO-SKU", 1, reason="No existe en nota")
+
+        html_out = build_warranty_receipt_html(
+            delivery_note="MAT-DN-2026-00050",
+            customer_name="Zona Apple",
+            exchange_date="2026-12-05",
+            processed_by="Alexander",
+            returned_item_code="CARG-20W",
+            returned_item_name="Cargador 20W",
+            replacement_item_code="CARG-20W",
+            replacement_item_name="Cargador 20W",
+            qty=1,
+            reason="No carga",
+            source_warehouse="Almacén Principal White Point - CEV",
+            warranty_warehouse="Garantías / Defectuosos - CEV",
+            stock_entries=["MAT-STE-2026-00001"],
+            is_same_model=True,
+        )
+        self.assertIn("Comprobante de Cambio por Garantía", html_out)
+        self.assertIn("MAT-STE-2026-00001", html_out)
+        self.assertIn("Garantías / Defectuosos - CEV", html_out)
+
+        # End-to-end mocked API call for same-model Material Transfer
+        created_docs = []
+        dn_doc = SimpleNamespace(
+            name="MAT-DN-2026-00050",
+            company="Cima Electronic VE",
+            customer="Zona Apple",
+            customer_name="Zona Apple",
+            docstatus=1,
+            ve_ne_estado="Pagada",
+            set_warehouse="Almacén Principal White Point - CEV",
+            items=[SimpleNamespace(item_code="CARG-20W", item_name="Cargador 20W", qty=2, warehouse="Almacén Principal White Point - CEV", incoming_rate=4.5)],
+            flags=SimpleNamespace(),
+            add_comment=Mock(),
+        )
+
+        def fake_get_doc(arg, name=None):
+            if arg == "Delivery Note":
+                return dn_doc
+            if isinstance(arg, dict):
+                doc = SimpleNamespace(
+                    name=f"MAT-STE-2026-0000{len(created_docs) + 1}",
+                    payload=arg,
+                    flags=SimpleNamespace(),
+                    insert=Mock(),
+                    submit=Mock(),
+                )
+                created_docs.append(doc)
+                return doc
+            raise KeyError(arg)
+
+        fake_frappe = SimpleNamespace(
+            session=SimpleNamespace(user="alexandermigueld@gmail.com"),
+            only_for=Mock(),
+            get_roles=lambda u: ["System Manager"],
+            db=SimpleNamespace(
+                exists=lambda dt, n: True,
+                get_value=lambda dt, filters, field: 5.0 if dt == "Bin" else "Cargador 20W",
+            ),
+            get_all=lambda dt, **kw: [{"name": "Garantías / Defectuosos - CEV", "warehouse_name": "Garantías / Defectuosos"}] if dt == "Warehouse" else [],
+            get_doc=fake_get_doc,
+            utils=SimpleNamespace(get_fullname=lambda u: "Alexander"),
+            throw=lambda msg, exc=ValueError: (_ for _ in ()).throw(exc(msg)),
+        )
+        fake_utils = SimpleNamespace(today=lambda: "2026-12-05")
+        with patch.dict(sys.modules, {"frappe": fake_frappe, "frappe.utils": fake_utils}):
+            res = dn_api.register_warranty_exchange("MAT-DN-2026-00050", "CARG-20W", 1, "No carga")
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["is_same_model"])
+        self.assertEqual(res["stock_entries"], ["MAT-STE-2026-00001"])
+        self.assertEqual(created_docs[0].payload["purpose"], "Material Transfer")
+        self.assertEqual(created_docs[0].payload["items"][0]["s_warehouse"], "Almacén Principal White Point - CEV")
+        self.assertEqual(created_docs[0].payload["items"][0]["t_warehouse"], "Garantías / Defectuosos - CEV")
+        dn_doc.add_comment.assert_called_once()
+
+        ne_js = (pathlib.Path(__file__).resolve().parents[1] / "cima_ve" / "cima_ve" / "page" / "notas_entrega" / "notas_entrega.js").read_text(encoding="utf-8")
+        self.assertIn("data-warranty-dn", ne_js)
+        self.assertIn("openWarrantyDialog", ne_js)
+        self.assertIn("register_warranty_exchange", ne_js)
+
 
 if __name__ == "__main__":
     unittest.main()

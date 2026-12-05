@@ -158,6 +158,12 @@ class CimaNotasEntrega {
 			if (note) this.openUndoPaymentDialog(note);
 		});
 
+		root.on("click", "[data-warranty-dn]", (e) => {
+			const dnName = $(e.currentTarget).attr("data-warranty-dn");
+			const note = (this.data?.notes || []).find((n) => n.name === dnName);
+			if (note) this.openWarrantyDialog(note);
+		});
+
 		root.on("click", "[data-attach-proof-client]", (e) => {
 			const cust = $(e.currentTarget).attr("data-attach-proof-client");
 			const client = (this.data?.clients || []).find((c) => c.customer === cust);
@@ -411,11 +417,13 @@ class CimaNotasEntrega {
 						if (noteProofLink) resolutionHtml += `<div class="small">${noteProofLink}</div>`;
 
 						const isPaidOrPartial = n.ve_ne_estado === "Pagada" || n.ve_ne_estado === "Pago Parcial";
+						const canWarranty = Boolean(cfg.can_process_warranty || isAdmin) && n.ve_ne_estado !== "Cancelada";
 						const canRevert = isAdmin && n.ve_ne_estado !== "Cancelada";
 						const canUndoPayment = isAdmin && isPaidOrPartial;
 						const actionsHtml = `
 							<div class="cima-ne-actions">
 								<button type="button" class="btn btn-xs btn-default" data-doc-dn="${frappe.utils.escape_html(n.name)}" title="Generar documento imprimible">📄 Documento</button>
+								${canWarranty ? `<button type="button" class="btn btn-xs btn-info" data-warranty-dn="${frappe.utils.escape_html(n.name)}" title="Registrar cambio por garantía (mueve unidad dañada a Garantías / Defectuosos y descuenta el reemplazo sin afectar pagos ni comisiones)">🔁 Garantía</button>` : ""}
 								${isPaidOrPartial ? `<button type="button" class="btn btn-xs btn-default" data-attach-proof-dn="${frappe.utils.escape_html(n.name)}" title="Adjuntar o cambiar captura de pago">📎 Capture</button>` : ""}
 								${canUndoPayment ? `<button type="button" class="btn btn-xs btn-warning" data-undo-pay-dn="${frappe.utils.escape_html(n.name)}" title="Anula solo el pago y deja la nota Pendiente sin borrar productos">↩️ Deshacer pago</button>` : ""}
 								${canRevert ? `<button type="button" class="btn btn-xs btn-danger" data-revert-dn="${frappe.utils.escape_html(n.name)}">Revertir</button>` : ""}
@@ -1380,6 +1388,134 @@ class CimaNotasEntrega {
 				await runAttachAi(attachFile, attachFileB64);
 			}
 		});
+	}
+
+	openWarrantyDialog(note) {
+		const items = Array.isArray(note.items) ? note.items : [];
+		if (!items.length) {
+			frappe.msgprint("No se encontraron productos en esta Nota de Entrega.");
+			return;
+		}
+		const itemOptions = items.map((it) => ({
+			value: it.item_code,
+			label: `${it.item_name || it.item_code} (${it.item_code}) — Despachado: ${Number(it.qty || 0)}`,
+		}));
+		const d = new frappe.ui.Dialog({
+			title: `🔁 Cambio por Garantía — ${note.name}`,
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "info",
+					options: `
+						<div class="mb-2" style="background:#f0fdfa;border:1px solid #99f6e4;color:#115e59;border-radius:8px;padding:9px 11px;font-size:12px;">
+							<strong>Cliente:</strong> ${frappe.utils.escape_html(note.customer_name || note.customer || "")} · <strong>Nota:</strong> ${frappe.utils.escape_html(note.name)}<br>
+							Descuenta el equipo bueno de reemplazo del <strong>Almacén Principal</strong> e ingresa el dañado en <strong>Garantías / Defectuosos</strong>. <u>NO altera pagos, facturas ni comisiones del vendedor.</u>
+						</div>
+					`,
+				},
+				{
+					label: "Producto devuelto (dañado)",
+					fieldname: "item_code",
+					fieldtype: "Select",
+					options: itemOptions,
+					default: itemOptions[0].value,
+					reqd: 1,
+				},
+				{
+					label: "Cantidad a cambiar",
+					fieldname: "qty",
+					fieldtype: "Float",
+					default: 1,
+					reqd: 1,
+				},
+				{
+					label: "Tipo de cambio",
+					fieldname: "exchange_mode",
+					fieldtype: "Select",
+					options: "Mismo modelo (Cambio 1 a 1)\nOtro modelo (Producto distinto)",
+					default: "Mismo modelo (Cambio 1 a 1)",
+					reqd: 1,
+				},
+				{
+					label: "Producto de reemplazo (solo si es otro modelo)",
+					fieldname: "replacement_item_code",
+					fieldtype: "Link",
+					options: "Item",
+					hidden: 1,
+				},
+				{
+					label: "Motivo / Falla reportada",
+					fieldname: "reason",
+					fieldtype: "Small Text",
+					reqd: 1,
+					description: "Ej: No carga, puerto USB flojo, falla de fábrica...",
+				},
+			],
+			primary_action_label: "Confirmar Cambio por Garantía",
+			primary_action: (values) => {
+				const qtyVal = Number(values.qty || 0);
+				if (isNaN(qtyVal) || qtyVal <= 0) {
+					frappe.msgprint("Ingresa una cantidad válida mayor a 0.");
+					return;
+				}
+				const isOtherModel = String(values.exchange_mode || "").startsWith("Otro modelo");
+				const replCode = isOtherModel ? String(values.replacement_item_code || "").trim() : "";
+				if (isOtherModel && !replCode) {
+					frappe.msgprint("Selecciona el producto de reemplazo.");
+					return;
+				}
+				if (String(values.reason || "").trim().length < 3) {
+					frappe.msgprint("Indica el motivo o falla reportada (mínimo 3 caracteres).");
+					return;
+				}
+				frappe.call({
+					method: "cima_ve.api.delivery_notes.register_warranty_exchange",
+					args: {
+						delivery_note: note.name,
+						item_code: values.item_code,
+						qty: qtyVal,
+						reason: values.reason,
+						replacement_item_code: replCode,
+					},
+					freeze: true,
+					freeze_message: "Registrando cambio por garantía en inventario...",
+					callback: (r) => {
+						if (r.message && r.message.ok) {
+							d.hide();
+							const stes = (r.message.stock_entries || []).join(", ");
+							frappe.show_alert({
+								message: `Garantía registrada (${stes}). Unidad dañada ingresada en ${r.message.warranty_warehouse}.`,
+								indicator: "green",
+							});
+							if (r.message.html) {
+								const win = window.open("", "_blank");
+								if (win) {
+									win.document.open();
+									win.document.write(r.message.html);
+									win.document.close();
+								} else {
+									frappe.msgprint({
+										title: "Comprobante de Garantía Listo",
+										message: `<p>Cambio registrado correctamente (<strong>${frappe.utils.escape_html(stes)}</strong>).</p><div style="max-height:420px;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;padding:8px;">${r.message.html}</div>`,
+										wide: true,
+									});
+								}
+							}
+							this.loadNotes();
+						}
+					},
+				});
+			},
+		});
+
+		const syncMode = () => {
+			const isOther = String(d.get_value("exchange_mode") || "").startsWith("Otro modelo");
+			d.set_df_property("replacement_item_code", "hidden", isOther ? 0 : 1);
+			d.set_df_property("replacement_item_code", "reqd", isOther ? 1 : 0);
+		};
+		d.show();
+		d.fields_dict.exchange_mode.$input.on("change", syncMode);
+		syncMode();
 	}
 
 	openUndoPaymentDialog(note) {
