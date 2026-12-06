@@ -46,6 +46,34 @@ class SellerShellTests(unittest.TestCase):
         self.assertIn("/app/venta-rapida", py)
         self.assertIn("/login?redirect-to=/vendedor", py)
 
+    def test_mobile_in_app_media_viewer_registered_and_wired(self) -> None:
+        hooks = (ROOT / "hooks.py").read_text(encoding="utf-8")
+        self.assertIn("cima_media_viewer.js", hooks)
+
+        viewer_js = (ROOT / "public" / "js" / "cima_media_viewer.js").read_text(encoding="utf-8")
+        for token in (
+            "window.CimaViewer",
+            "openCapture",
+            "openDocument",
+            "openPdfUrl",
+            "downloadFile",
+            "data-mv-close",
+            "popstate",
+            "data-cima-capture-url",
+            "data-cima-pdf-url",
+        ):
+            self.assertIn(token, viewer_js)
+
+        for page_rel in (
+            "cima_ve/page/notas_entrega/notas_entrega.js",
+            "cima_ve/page/comisiones_cima/comisiones_cima.js",
+            "cima_ve/page/conciliacion_bancos/conciliacion_bancos.js",
+        ):
+            text = (ROOT / page_rel).read_text(encoding="utf-8")
+            self.assertIn("data-cima-capture-url", text, page_rel)
+        ne_js = (ROOT / "cima_ve" / "page" / "notas_entrega" / "notas_entrega.js").read_text(encoding="utf-8")
+        self.assertIn("CimaViewer.openDocument", ne_js)
+
 
 if __name__ == "__main__":
     unittest.main()

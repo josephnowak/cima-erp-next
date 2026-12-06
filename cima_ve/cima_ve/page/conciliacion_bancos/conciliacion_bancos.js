@@ -139,12 +139,22 @@ class CimaConciliacionBancosPage {
 
 		root.on("click", "[data-action='download-pdf']", () => {
 			const url = `/api/method/cima_ve.api.reconciliation.download_reconciliation_pdf?${this.buildExportQuery()}`;
-			window.open(url, "_blank");
+			const fname = `Conciliacion_Bancaria_${this.filters.from_date || "inicio"}_${this.filters.to_date || "hoy"}.pdf`;
+			if (window.CimaViewer && typeof window.CimaViewer.openPdfUrl === "function") {
+				window.CimaViewer.openPdfUrl({ url, title: "Conciliación Bancaria Semanal", filename: fname });
+			} else {
+				window.open(url, "_blank");
+			}
 		});
 
 		root.on("click", "[data-action='download-csv']", () => {
 			const url = `/api/method/cima_ve.api.reconciliation.download_reconciliation_csv?${this.buildExportQuery()}`;
-			window.open(url, "_blank");
+			const fname = `Conciliacion_Bancaria_${this.filters.from_date || "inicio"}_${this.filters.to_date || "hoy"}.csv`;
+			if (window.CimaViewer && typeof window.CimaViewer.downloadFile === "function") {
+				window.CimaViewer.downloadFile(url, fname);
+			} else {
+				window.open(url, "_blank");
+			}
 		});
 
 		root.on("click", "[data-action='backfill']", () => {
@@ -400,7 +410,7 @@ class CimaConciliacionBancosPage {
 								: `<strong>${this.formatUsd(usdAmt)}</strong>`;
 						const proofHref = safeUrl(r.screenshot_url);
 						const proofLink = proofHref
-							? `<a href="${frappe.utils.escape_html(proofHref)}" target="_blank" rel="noopener noreferrer" class="btn btn-xs btn-default">📎 Capture</a>`
+							? `<a href="${frappe.utils.escape_html(proofHref)}" data-cima-capture-url="${frappe.utils.escape_html(proofHref)}" data-cima-title="Capture ${frappe.utils.escape_html(r.name || "")} (${frappe.utils.escape_html(r.destination_bank || "")})" class="btn btn-xs btn-default">📎 Capture</a>`
 							: `<span class="text-muted small">Sin capture</span>`;
 						const badges = [
 							Number(r.seller_verified || 0) ? `<span class="cima-rec-badge-ok" title="Vendedor confirmó banco, fecha, referencia y monto">✓ Verif.</span>` : "",

@@ -267,7 +267,7 @@ class CimaComisionesPage {
 				: `<span class="cima-com-badge-ok">✅ Todos los captures verificados</span>`;
 			const rows = (b.notes || []).map((n) => {
 				const proofBadge = n.has_client_proof
-					? (n.client_proof_url ? `<a href="${frappe.utils.escape_html(n.client_proof_url)}" target="_blank" rel="noopener">📎 Ver capture</a>` : `<span class="cima-com-badge-ok">Efectivo / OK</span>`)
+					? (n.client_proof_url ? `<a href="${frappe.utils.escape_html(n.client_proof_url)}" data-cima-capture-url="${frappe.utils.escape_html(n.client_proof_url)}" data-cima-title="Capture cliente — ${frappe.utils.escape_html(n.delivery_note)}">📎 Ver capture</a>` : `<span class="cima-com-badge-ok">Efectivo / OK</span>`)
 					: `<span class="cima-com-badge-warn">⚠️ Sin capture</span>`;
 				const priorTag = n.is_prior_unsettled ? ` <span class="label label-default" style="font-size:10px;">Semana ant.</span>` : "";
 				const usdPart = Number(n.commission_usd_part || 0);
@@ -404,8 +404,9 @@ class CimaComisionesPage {
 				const typeBadge = p.payout_type === "Avance"
 					? `<span class="cima-com-badge-adv">Avance${catLabel}${Number(p.advance_remaining_usd || 0) > 0 && !isCancelled ? ` (Resta $${Number(p.advance_remaining_usd).toFixed(2)})` : ""}</span>`
 					: `<span class="cima-com-badge-ok">Liquidación (${p.items_count || 0} notas)</span>`;
-				const proofLink = p.proof_url ? `<a href="${frappe.utils.escape_html(p.proof_url)}" target="_blank" rel="noopener">📎 Capture</a>` : `<span class="text-muted">Sin capture</span>`;
-				const pdfLink = `<a href="/api/method/cima_ve.api.commissions.download_commission_payout_pdf?payout_name=${encodeURIComponent(p.name)}" target="_blank" rel="noopener">📄 PDF</a>`;
+				const proofLink = p.proof_url ? `<a href="${frappe.utils.escape_html(p.proof_url)}" data-cima-capture-url="${frappe.utils.escape_html(p.proof_url)}" data-cima-title="Capture comisión — ${frappe.utils.escape_html(p.name)}">📎 Capture</a>` : `<span class="text-muted">Sin capture</span>`;
+				const pdfHref = `/api/method/cima_ve.api.commissions.download_commission_payout_pdf?payout_name=${encodeURIComponent(p.name)}`;
+				const pdfLink = `<a href="${pdfHref}" data-cima-pdf-url="${pdfHref}" data-cima-title="Comprobante ${frappe.utils.escape_html(p.name)}" data-cima-filename="Comision_${frappe.utils.escape_html(p.name)}.pdf">📄 PDF</a>`;
 				const links = [
 					p.cima_bill ? `<a href="/app/cima-bill/${encodeURIComponent(p.cima_bill)}" target="_blank">${frappe.utils.escape_html(p.cima_bill)}</a>` : "",
 					p.journal_entry ? `<a href="/app/journal-entry/${encodeURIComponent(p.journal_entry)}" target="_blank">${frappe.utils.escape_html(p.journal_entry)}</a>` : "",

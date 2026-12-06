@@ -1288,8 +1288,11 @@ class CimaSellerPortal {
 		const seller = res.seller || {};
 		const sellerLabel = seller.fullname || seller.user || frappe.session.user_fullname || frappe.session.user || "";
 		const docName = res.delivery_note || res.invoice_name || "";
+		const pdfHref = docName
+			? `/api/method/cima_ve.api.delivery_notes.download_delivery_note_pdf?delivery_note=${encodeURIComponent(docName)}`
+			: "";
 		const pdfLink = docName
-			? ` · <a href="/api/method/cima_ve.api.delivery_notes.download_delivery_note_pdf?delivery_note=${encodeURIComponent(docName)}" target="_blank" rel="noopener" style="font-weight:700;">Descargar PDF</a>`
+			? ` · <a href="${pdfHref}" data-cima-pdf-url="${pdfHref}" data-cima-title="Nota de Entrega — ${frappe.utils.escape_html(docName)}" data-cima-filename="Nota_de_Entrega_${frappe.utils.escape_html(docName)}.pdf" style="font-weight:700;">Descargar PDF</a>`
 			: "";
 		const notesLink = this.isAdmin()
 			? ` · <a href="/app/notas-entrega" style="font-weight:700;">Gestionar en Notas de Entrega</a>`

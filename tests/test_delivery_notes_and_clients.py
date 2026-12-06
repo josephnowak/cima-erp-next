@@ -1419,7 +1419,8 @@ class DeliveryNotePermissionTests(unittest.TestCase):
         self.assertIn("download_delivery_note_pdf", dn_py)
         self.assertIn("download_delivery_note_pdf", ne_js)
         self.assertIn("download_delivery_note_pdf", vr_js)
-        self.assertLess(ne_js.index('window.open("", "_blank")'), ne_js.index("cima_ve.api.delivery_notes.get_delivery_note_document"))
+        self.assertIn("CimaViewer.openDocument", ne_js)
+        self.assertIn("data-cima-pdf-url", vr_js)
 
     def test_whatsapp_group_routing_for_orders_and_registered_payments(self) -> None:
         import sys
