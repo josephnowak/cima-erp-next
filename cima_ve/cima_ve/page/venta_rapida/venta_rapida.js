@@ -42,11 +42,14 @@ class CimaSellerPortal {
 			selectedSalesPerson: "",
 			dueDate: "",
 			selectedCustomer: null,
+			applyAutoDiscount: true,
 			manualDiscountEnabled: false,
 			manualDiscountPct: 0,
 			cart: [],
 			inventoryItems: [],
+			quotations: [],
 			lastInvoiceResult: null,
+			lastQuotationResult: null,
 			clientPackageDraft: false,
 		};
 		this._pricingSeq = 0;
@@ -124,6 +127,10 @@ class CimaSellerPortal {
 			"disabled",
 			!this.state.selectedCustomer || !this.state.cart.length || !this.state.dueDate || missingSeller
 		);
+		this.wrapper.find("#cima-btn-quote").prop(
+			"disabled",
+			!this.state.selectedCustomer || !this.state.cart.length || missingSeller
+		);
 	}
 
 	syncAdminVisibility() {
@@ -150,6 +157,9 @@ class CimaSellerPortal {
 						</button>
 						<button type="button" class="cima-btn-inventory" data-action="tab-inventory">
 							Ver Inventario y Precios
+						</button>
+						<button type="button" class="cima-btn-inventory" data-action="tab-quotations">
+							📋 Cotizaciones
 						</button>
 						<button type="button" class="cima-btn-inventory" data-action="open-delivery-notes">
 							Notas de Entrega
@@ -235,9 +245,16 @@ class CimaSellerPortal {
 							</div>
 
 							<div class="form-group mt-2 cima-discount-toggle-box">
+								<div id="cima-auto-discount-row" class="mb-2" style="padding-bottom:8px;border-bottom:1px dashed #cbd5e1;">
+									<label class="d-flex align-items-center mb-0" style="gap:8px;cursor:pointer;font-weight:600;">
+										<input type="checkbox" id="cima-apply-auto-discount" checked />
+										<span>Aplicar descuento automático por monto (&gt; $500)</span>
+									</label>
+									<div class="small text-muted" style="margin-left:22px;">Desmárcalo si esta cotización o nota no lleva descuento por volumen.</div>
+								</div>
 								<label class="d-flex align-items-center mb-0" style="gap:8px;cursor:pointer;font-weight:600;">
 									<input type="checkbox" id="cima-enable-discount" />
-									<span>Habilitar descuento (%)</span>
+									<span>Habilitar descuento manual (%)</span>
 								</label>
 								<div id="cima-manual-discount-box" style="display:none;margin-top:8px;">
 									<div class="input-group input-group-sm">
@@ -254,6 +271,9 @@ class CimaSellerPortal {
 
 							<button type="button" id="cima-btn-emit" class="cima-btn-emit" disabled>
 								EMITIR NOTA DE ENTREGA
+							</button>
+							<button type="button" id="cima-btn-quote" class="btn btn-info btn-block mt-2" style="font-weight:700;padding:10px 14px;border-radius:10px;" disabled>
+								📋 GUARDAR COMO COTIZACIÓN (Sin descontar stock)
 							</button>
 						</div>
 					</div>
@@ -287,6 +307,50 @@ class CimaSellerPortal {
 								</thead>
 								<tbody id="cima-inv-table-body">
 									<tr><td colspan="6" class="text-center text-muted">Cargando inventario...</td></tr>
+								</tbody>
+							</table>
+						</div>
+					</div>
+				</div>
+
+				<div id="cima-view-quotations" style="display: none;">
+					<div class="cima-card">
+						<div class="cima-card-title">
+							<span>📋 Cotizaciones (No descuentan inventario)</span>
+							<div class="d-flex" style="gap: 6px;">
+								<button type="button" class="btn btn-sm btn-default" data-action="reload-quotations">
+									Actualizar
+								</button>
+								<button type="button" class="btn btn-sm btn-primary" data-action="start-invoice">
+									+ Nueva Cotización
+								</button>
+							</div>
+						</div>
+						<div class="cima-search-row">
+							<input type="text" id="cima-qtn-search" class="form-control cima-search-input"
+								placeholder="Buscar cotización por número o cliente..." />
+							<select id="cima-qtn-status" class="form-control" style="max-width: 220px;">
+								<option value="">Todos los estados</option>
+								<option value="Open">Abiertas</option>
+								<option value="Ordered">Convertidas a Nota</option>
+							</select>
+						</div>
+						<div class="table-responsive">
+							<table class="table table-bordered table-hover">
+								<thead>
+									<tr>
+										<th>N° Cotización</th>
+										<th>Fecha / Válida hasta</th>
+										<th>Cliente</th>
+										<th>Asesor</th>
+										<th class="text-center">Ítems</th>
+										<th class="text-right">Total</th>
+										<th class="text-center">Estado</th>
+										<th class="text-center">Acciones</th>
+									</tr>
+								</thead>
+								<tbody id="cima-qtn-table-body">
+									<tr><td colspan="8" class="text-center text-muted">Cargando cotizaciones...</td></tr>
 								</tbody>
 							</table>
 						</div>
@@ -336,6 +400,14 @@ class CimaSellerPortal {
 			this.switchTab("inventario");
 		});
 
+		root.on("click", "[data-action='tab-quotations']", () => {
+			this.switchTab("cotizaciones");
+		});
+
+		root.on("click", "[data-action='reload-quotations']", () => {
+			this.loadQuotations();
+		});
+
 		root.on("click", "[data-action='open-delivery-notes']", () => {
 			frappe.set_route("notas-entrega");
 		});
@@ -362,14 +434,18 @@ class CimaSellerPortal {
 		root.on("click", "[data-action='clear-cart']", () => {
 			clearTimeout(this._pricingTimer);
 			this._pricingSeq += 1;
+			const defaultAuto = this.state.bootstrap?.auto_discount_enabled !== false;
 			this.state.cart = [];
 			this.state.clientPackageDraft = false;
+			this.state.applyAutoDiscount = defaultAuto;
 			this.state.manualDiscountEnabled = false;
 			this.state.manualDiscountPct = 0;
+			root.find("#cima-apply-auto-discount").prop("checked", defaultAuto);
 			root.find("#cima-enable-discount").prop("checked", false);
 			root.find("#cima-discount-pct").val("0");
 			root.find("#cima-manual-discount-box").hide();
 			this.state.lastInvoiceResult = null;
+			this.state.lastQuotationResult = null;
 			this.renderResultBanner();
 			this.renderCart();
 		});
@@ -447,6 +523,11 @@ class CimaSellerPortal {
 		root.on("change input", "#cima-due-date", (e) => {
 			this.state.dueDate = ($(e.target).val() || "").trim();
 			this.updateEmitButtonState();
+		});
+
+		root.on("change", "#cima-apply-auto-discount", (e) => {
+			this.state.applyAutoDiscount = $(e.target).is(":checked");
+			this.updateSummaryFromCart();
 		});
 
 		root.on("change", "#cima-enable-discount", (e) => {
@@ -537,16 +618,53 @@ class CimaSellerPortal {
 		root.on("click", "#cima-btn-emit", () => {
 			this.submitQuickInvoice();
 		});
+
+		root.on("click", "#cima-btn-quote", () => {
+			this.submitQuickQuotation();
+		});
+
+		let qtnSearchTimer = null;
+		root.on("input", "#cima-qtn-search", () => {
+			clearTimeout(qtnSearchTimer);
+			qtnSearchTimer = setTimeout(() => this.loadQuotations(), 220);
+		});
+
+		root.on("change", "#cima-qtn-status", () => {
+			this.loadQuotations();
+		});
+
+		root.on("click", "[data-qtn-pdf]", (e) => {
+			const qName = $(e.currentTarget).attr("data-qtn-pdf");
+			if (qName) this.openQuotationViewer(qName);
+		});
+
+		root.on("click", "[data-qtn-convert]", (e) => {
+			const qName = $(e.currentTarget).attr("data-qtn-convert");
+			if (qName) this.openConvertQuotationDialog(qName);
+		});
+
+		root.on("click", "[data-qtn-cancel]", (e) => {
+			const qName = $(e.currentTarget).attr("data-qtn-cancel");
+			if (qName) this.cancelQuotation(qName);
+		});
 	}
 
 	switchTab(tab) {
 		if (tab === this.state.activeTab) return;
 		this.state.activeTab = tab;
 		const showFacturar = tab === "facturar";
+		const showInv = tab === "inventario";
+		const showQtn = tab === "cotizaciones";
 		this.wrapper.find("#cima-view-facturar").toggle(showFacturar);
-		this.wrapper.find("#cima-view-inventario").toggle(!showFacturar);
-		this.wrapper.find("[data-action='tab-inventory']").toggleClass("active", !showFacturar);
-		this.loadInventory();
+		this.wrapper.find("#cima-view-inventario").toggle(showInv);
+		this.wrapper.find("#cima-view-quotations").toggle(showQtn);
+		this.wrapper.find("[data-action='tab-inventory']").toggleClass("active", showInv);
+		this.wrapper.find("[data-action='tab-quotations']").toggleClass("active", showQtn);
+		if (showQtn) {
+			this.loadQuotations();
+		} else {
+			this.loadInventory();
+		}
 	}
 
 	loadBootstrap() {
@@ -559,6 +677,10 @@ class CimaSellerPortal {
 				this.state.priceList = r.message.default_price_list || "";
 				this.state.warehouse = r.message.default_warehouse || "";
 				this.state.salesChannel = r.message.default_sales_channel || "Detal";
+				const globalAutoDisc = r.message.auto_discount_enabled !== false;
+				this.state.applyAutoDiscount = globalAutoDisc;
+				this.wrapper.find("#cima-apply-auto-discount").prop("checked", globalAutoDisc);
+				this.wrapper.find("#cima-auto-discount-row").toggle(globalAutoDisc);
 
 				const plOptions = (r.message.price_lists || [])
 					.map((pl) => `<option value="${frappe.utils.escape_html(pl.name)}">${frappe.utils.escape_html(pl.name)} (${pl.currency})</option>`)
@@ -961,6 +1083,7 @@ class CimaSellerPortal {
 			container.html(`<div class="text-muted text-center p-4">Agrega productos desde la izquierda para comenzar.</div>`);
 			this.renderSummary(0);
 			emitBtn.prop("disabled", true);
+			this.wrapper.find("#cima-btn-quote").prop("disabled", true);
 			return;
 		}
 
@@ -996,7 +1119,7 @@ class CimaSellerPortal {
 	computeGlobalDiscounts(base) {
 		const subtotal = Math.max(Number(base || 0), 0);
 		const boot = this.state.bootstrap || {};
-		const autoEnabled = boot.auto_discount_enabled !== false;
+		const autoEnabled = boot.auto_discount_enabled !== false && this.state.applyAutoDiscount !== false;
 		const tiers = Array.isArray(boot.auto_discount_tiers) && boot.auto_discount_tiers.length
 			? boot.auto_discount_tiers
 			: [
@@ -1232,6 +1355,7 @@ class CimaSellerPortal {
 			sales_channel: this.state.salesChannel,
 			commission_option: this.state.commissionOption || this.state.salesChannel,
 			fecha_vencimiento: dueDate,
+			apply_auto_discount: this.state.applyAutoDiscount ? 1 : 0,
 			manual_discount_enabled: this.state.manualDiscountEnabled ? 1 : 0,
 			manual_discount_percentage: this.state.manualDiscountEnabled ? Number(this.state.manualDiscountPct || 0) : 0,
 			client_package: this.state.clientPackageDraft ? 1 : 0,
@@ -1249,11 +1373,15 @@ class CimaSellerPortal {
 			callback: (r) => {
 				btn.text("EMITIR NOTA DE ENTREGA");
 				if (r.message) {
+					const defaultAuto = this.state.bootstrap?.auto_discount_enabled !== false;
 					this.state.lastInvoiceResult = r.message;
+					this.state.lastQuotationResult = null;
 					this.state.cart = [];
 					this.state.clientPackageDraft = false;
 					this.state.dueDate = "";
 					this.wrapper.find("#cima-due-date").val("");
+					this.state.applyAutoDiscount = defaultAuto;
+					this.wrapper.find("#cima-apply-auto-discount").prop("checked", defaultAuto);
 					this.state.manualDiscountEnabled = false;
 					this.state.manualDiscountPct = 0;
 					this.wrapper.find("#cima-enable-discount").prop("checked", false);
@@ -1278,8 +1406,302 @@ class CimaSellerPortal {
 		});
 	}
 
+	submitQuickQuotation() {
+		if (!this.state.selectedCustomer || !this.state.cart.length) {
+			frappe.msgprint("Selecciona un cliente y al menos un producto para cotizar.");
+			return;
+		}
+		if (this.requiresSellerSelection() && !this.state.selectedSellerUser) {
+			frappe.msgprint("Selecciona el vendedor antes de crear la cotización.");
+			this.wrapper.find("#cima-seller-select").focus();
+			return;
+		}
+
+		const btn = this.wrapper.find("#cima-btn-quote");
+		const origLabel = "📋 GUARDAR COMO COTIZACIÓN (Sin descontar stock)";
+		btn.prop("disabled", true).text("Guardando Cotización...");
+
+		const submitArgs = {
+			customer: this.state.selectedCustomer,
+			items: JSON.stringify(this.state.cart),
+			price_list: this.state.priceList,
+			warehouse: this.state.warehouse,
+			sales_channel: this.state.salesChannel,
+			commission_option: this.state.commissionOption || this.state.salesChannel,
+			valid_till: (this.state.dueDate || this.wrapper.find("#cima-due-date").val() || "").trim(),
+			apply_auto_discount: this.state.applyAutoDiscount ? 1 : 0,
+			manual_discount_enabled: this.state.manualDiscountEnabled ? 1 : 0,
+			manual_discount_percentage: this.state.manualDiscountEnabled ? Number(this.state.manualDiscountPct || 0) : 0,
+		};
+		if (this.canSelectSeller() && this.state.selectedSellerUser) {
+			submitArgs.seller_user = this.state.selectedSellerUser;
+		}
+
+		frappe.call({
+			method: "cima_ve.api.quotations.create_quick_quotation",
+			args: submitArgs,
+			callback: (r) => {
+				btn.text(origLabel);
+				if (r.message) {
+					const qRes = r.message;
+					const defaultAuto = this.state.bootstrap?.auto_discount_enabled !== false;
+					this.state.lastInvoiceResult = null;
+					this.state.lastQuotationResult = qRes;
+					this.state.cart = [];
+					this.state.clientPackageDraft = false;
+					this.state.dueDate = "";
+					this.wrapper.find("#cima-due-date").val("");
+					this.state.applyAutoDiscount = defaultAuto;
+					this.wrapper.find("#cima-apply-auto-discount").prop("checked", defaultAuto);
+					this.state.manualDiscountEnabled = false;
+					this.state.manualDiscountPct = 0;
+					this.wrapper.find("#cima-enable-discount").prop("checked", false);
+					this.wrapper.find("#cima-discount-pct").val("0");
+					this.wrapper.find("#cima-manual-discount-box").hide();
+					this.renderCart();
+					this.renderResultBanner();
+					frappe.show_alert({
+						message: `Cotización ${qRes.quotation} guardada (Sin descontar inventario)`,
+						indicator: "blue",
+					});
+					if (window.CimaViewer && qRes.html) {
+						window.CimaViewer.openDocument({
+							title: `Cotización — ${qRes.quotation}`,
+							html: qRes.html,
+							pdfUrl: qRes.pdf_url || "",
+							filename: `Cotizacion_${qRes.quotation}.pdf`,
+						});
+					}
+				} else {
+					this.updateEmitButtonState();
+				}
+			},
+			error: () => {
+				btn.text(origLabel);
+				this.updateEmitButtonState();
+			},
+		});
+	}
+
+	loadQuotations() {
+		const tbody = this.wrapper.find("#cima-qtn-table-body");
+		tbody.html(`<tr><td colspan="8" class="text-center text-muted">Cargando cotizaciones...</td></tr>`);
+		frappe.call({
+			method: "cima_ve.api.quotations.get_quick_quotations",
+			args: {
+				search: (this.wrapper.find("#cima-qtn-search").val() || "").trim(),
+				status: (this.wrapper.find("#cima-qtn-status").val() || "").trim(),
+			},
+			callback: (r) => {
+				this.state.quotations = (r.message && r.message.quotations) || [];
+				this.renderQuotations();
+			},
+			error: () => {
+				tbody.html(`<tr><td colspan="8" class="text-center text-danger">No se pudieron cargar las cotizaciones.</td></tr>`);
+			},
+		});
+	}
+
+	renderQuotations() {
+		const tbody = this.wrapper.find("#cima-qtn-table-body");
+		const list = this.state.quotations || [];
+		if (!list.length) {
+			tbody.html(`<tr><td colspan="8" class="text-center text-muted p-4">No hay cotizaciones registradas con este filtro.</td></tr>`);
+			return;
+		}
+		const bsRate = this.getBsRate();
+		const rowsHtml = list
+			.map((q) => {
+				const qEsc = frappe.utils.escape_html(q.name);
+				const custEsc = frappe.utils.escape_html(q.customer_name || q.customer || "");
+				const sellerEsc = frappe.utils.escape_html(q.seller_name || q.seller_user || "");
+				const totalUsd = Number(q.grand_total || 0).toFixed(2);
+				const bsSub = bsRate > 0 ? `<div class="small text-muted">${this.formatBs(Number(q.grand_total || 0) * bsRate)}</div>` : "";
+				const isCancelled = Number(q.docstatus) === 2 || q.status === "Cancelada";
+				const isConverted = Boolean(q.converted_dn) || q.status === "Ordered";
+				let badgeHtml = `<span class="indicator-pill blue">Abierta</span>`;
+				if (isCancelled) {
+					badgeHtml = `<span class="indicator-pill red">Cancelada</span>`;
+				} else if (isConverted) {
+					const dnEsc = frappe.utils.escape_html(q.converted_dn || "");
+					badgeHtml = `<span class="indicator-pill green">Convertida${dnEsc ? ` (${dnEsc})` : ""}</span>`;
+				}
+				const discBadge = Number(q.discount_amount || 0) > 0
+					? `<div class="small text-muted">Desc: -$${Number(q.discount_amount).toFixed(2)}</div>`
+					: `<div class="small text-muted">${q.apply_auto_discount ? "" : "Sin desc. auto"}</div>`;
+				const actionsHtml = [
+					`<button type="button" class="btn btn-xs btn-default" data-qtn-pdf="${qEsc}" title="Ver / Descargar / Compartir PDF">📄 PDF</button>`,
+					!isCancelled && !isConverted
+						? `<button type="button" class="btn btn-xs btn-success" data-qtn-convert="${qEsc}" title="Convertir a Nota de Entrega (descuenta inventario)">✅ A Nota</button>`
+						: "",
+					!isCancelled && !isConverted
+						? `<button type="button" class="btn btn-xs btn-danger" data-qtn-cancel="${qEsc}" title="Anular cotización">✕</button>`
+						: "",
+				]
+					.filter(Boolean)
+					.join(" ");
+				return `
+					<tr>
+						<td><code>${qEsc}</code></td>
+						<td>
+							<div>${frappe.utils.escape_html(q.transaction_date || "")}</div>
+							<div class="small text-muted">Válida: ${frappe.utils.escape_html(q.valid_till || "-")}</div>
+						</td>
+						<td>
+							<strong>${custEsc}</strong>
+							<div class="small text-muted">${frappe.utils.escape_html(q.selling_price_list || "")}</div>
+						</td>
+						<td>${sellerEsc}</td>
+						<td class="text-center">${Number(q.items_count || 0)}</td>
+						<td class="text-right">
+							<strong>$${totalUsd}</strong>
+							${bsSub}
+							${discBadge}
+						</td>
+						<td class="text-center">${badgeHtml}</td>
+						<td class="text-center" style="white-space:nowrap;">${actionsHtml}</td>
+					</tr>
+				`;
+			})
+			.join("");
+		tbody.html(rowsHtml);
+	}
+
+	openQuotationViewer(qName) {
+		frappe.call({
+			method: "cima_ve.api.quotations.get_quotation_document",
+			args: { quotation: qName },
+			freeze: true,
+			freeze_message: "Preparando cotización...",
+			callback: (r) => {
+				if (!r.message) return;
+				const doc = r.message;
+				if (window.CimaViewer) {
+					window.CimaViewer.openDocument({
+						title: `Cotización — ${doc.quotation}`,
+						html: doc.html || "",
+						pdfUrl: doc.pdf_url || "",
+						filename: `Cotizacion_${doc.quotation}.pdf`,
+					});
+				} else if (doc.pdf_url) {
+					window.open(doc.pdf_url, "_blank");
+				}
+			},
+		});
+	}
+
+	openConvertQuotationDialog(qName) {
+		const q = (this.state.quotations || []).find((row) => row.name === qName);
+		if (!q) return;
+		const defaultDue = frappe.datetime.add_days(frappe.datetime.get_today(), 7);
+		const d = new frappe.ui.Dialog({
+			title: `Convertir ${q.name} a Nota de Entrega`,
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "info",
+					options: `
+						<div class="alert alert-info" style="margin-bottom:10px;">
+							<div><strong>Cliente:</strong> ${frappe.utils.escape_html(q.customer_name || q.customer)}</div>
+							<div><strong>Total Cotizado:</strong> $${Number(q.grand_total || 0).toFixed(2)} (${Number(q.items_count || 0)} productos)</div>
+							<div class="small mt-1">Al confirmar, se emitirá una Nota de Entrega oficial con estos mismos precios y <strong>ahora sí se descontará el inventario</strong>.</div>
+						</div>
+					`,
+				},
+				{
+					label: "Fecha de Vencimiento",
+					fieldname: "fecha_vencimiento",
+					fieldtype: "Date",
+					reqd: 1,
+					default: defaultDue,
+				},
+				{
+					label: "Correo electrónico del cliente",
+					fieldname: "customer_email",
+					fieldtype: "Data",
+					reqd: 1,
+					default: q.customer_email || "",
+					description: "Obligatorio para emitir y enviar la Nota de Entrega.",
+				},
+			],
+			primary_action_label: "Emitir Nota de Entrega",
+			primary_action: (values) => {
+				const email = (values.customer_email || "").trim();
+				if (!email || !email.includes("@")) {
+					frappe.msgprint("Ingresa un correo electrónico válido para el cliente.");
+					return;
+				}
+				d.hide();
+				frappe.call({
+					method: "cima_ve.api.quotations.convert_quotation_to_delivery_note",
+					args: {
+						quotation: q.name,
+						fecha_vencimiento: values.fecha_vencimiento,
+						customer_email: email,
+					},
+					freeze: true,
+					freeze_message: "Convirtiendo cotización a Nota de Entrega...",
+					callback: (r) => {
+						if (r.message && r.message.delivery_note_result) {
+							this.state.lastQuotationResult = null;
+							this.state.lastInvoiceResult = r.message.delivery_note_result;
+							this.renderResultBanner();
+							frappe.show_alert({
+								message: `Nota de Entrega ${r.message.delivery_note} emitida desde ${q.name}`,
+								indicator: "green",
+							});
+							this.loadQuotations();
+							this.loadInventory(true);
+						}
+					},
+				});
+			},
+		});
+		d.show();
+	}
+
+	cancelQuotation(qName) {
+		frappe.confirm(
+			`¿Seguro que deseas anular la cotización <strong>${frappe.utils.escape_html(qName)}</strong>? (No afecta inventario)`,
+			() => {
+				frappe.call({
+					method: "cima_ve.api.quotations.cancel_quick_quotation",
+					args: { quotation: qName },
+					freeze: true,
+					freeze_message: "Anulando cotización...",
+					callback: () => {
+						frappe.show_alert({ message: `Cotización ${qName} anulada`, indicator: "orange" });
+						this.loadQuotations();
+					},
+				});
+			}
+		);
+	}
+
 	renderResultBanner() {
 		const box = this.wrapper.find("#cima-result-area");
+		const qRes = this.state.lastQuotationResult;
+		if (qRes && !this.state.lastInvoiceResult) {
+			const qName = qRes.quotation || "";
+			const qEsc = frappe.utils.escape_html(qName);
+			const pdfHref = qRes.pdf_url || `/api/method/cima_ve.api.quotations.download_quotation_pdf?quotation=${encodeURIComponent(qName)}`;
+			const bsRate = this.getBsRate();
+			const bannerBs = bsRate > 0 ? ` (${this.formatBs(Number(qRes.grand_total || 0) * bsRate)})` : "";
+			const discNote = Number(qRes.discount_amount || 0) > 0
+				? ` · <strong>Descuento:</strong> -$${Number(qRes.discount_amount).toFixed(2)}`
+				: (qRes.apply_auto_discount === false ? ` · <strong>Sin descuento automático (&gt;$500)</strong>` : "");
+			box.html(`
+				<div class="cima-result-banner" style="background:#eff6ff;border-color:#93c5fd;color:#1e3a8a;">
+					<div><strong>📋 Cotización guardada (Sin descontar inventario):</strong> ${qEsc} — Cliente: ${frappe.utils.escape_html(qRes.customer_name || qRes.customer || "")} — Total: ${frappe.utils.escape_html(qRes.currency || "USD")} ${Number(qRes.grand_total || 0).toFixed(2)}${bannerBs}</div>
+					<div class="small mt-1">
+						<strong>Válida hasta:</strong> ${frappe.utils.escape_html(qRes.valid_till || "")}${discNote} ·
+						<a href="${pdfHref}" data-cima-pdf-url="${pdfHref}" data-cima-title="Cotización — ${qEsc}" data-cima-filename="Cotizacion_${qEsc}.pdf" style="font-weight:700;">Ver / Compartir PDF</a> ·
+						<a href="javascript:void(0)" data-action="tab-quotations" style="font-weight:700;">Ver en Cotizaciones</a>
+					</div>
+				</div>
+			`);
+			return;
+		}
 		const res = this.state.lastInvoiceResult;
 		if (!res) {
 			box.empty();

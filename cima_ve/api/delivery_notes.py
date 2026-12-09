@@ -692,6 +692,7 @@ def create_quick_delivery_note(
     notes: str = "",
     manual_discount_enabled: int | bool = 0,
     manual_discount_percentage: float | str = 0.0,
+    apply_auto_discount: int | bool = 1,
     commission_option: str = "",
     fecha_vencimiento: str = "",
     customer_email: str = "",
@@ -825,7 +826,13 @@ def create_quick_delivery_note(
     doc.run_method("calculate_taxes_and_totals")
 
     subtotal_before_global = round(float(doc.net_total or doc.total or doc.grand_total or 0.0), 2)
-    auto_disc_enabled, auto_disc_tiers = _get_auto_discount_config()
+    auto_disc_cfg_enabled, auto_disc_tiers = _get_auto_discount_config()
+    apply_auto_flag = (
+        bool(int(apply_auto_discount))
+        if isinstance(apply_auto_discount, (int, str)) and str(apply_auto_discount).strip() != ""
+        else bool(apply_auto_discount)
+    )
+    auto_disc_enabled = bool(auto_disc_cfg_enabled and apply_auto_flag)
     manual_disc_flag = (
         bool(int(manual_discount_enabled))
         if isinstance(manual_discount_enabled, (int, str)) and str(manual_discount_enabled).strip() != ""
