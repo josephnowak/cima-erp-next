@@ -38,18 +38,29 @@ def create_quick_quotation(
     manual_discount_percentage: float | str = 0.0,
     apply_auto_discount: int | bool = 1,
     seller_user: str = "",
+    co_seller_user: str = "",
+    primary_seller_pct: float | str = 50.0,
 ) -> dict:
     """Crea una Cotización (Quotation) oficial en ERPNext SIN descontar inventario ni generar deuda."""
     import frappe
     from frappe.utils import add_days, today
     from cima_ve.api.delivery_notes import _get_auto_discount_config, _get_exchange_rate_snapshot
-    from cima_ve.api.seller_pos import _resolve_company_and_currency, _resolve_effective_seller
+    from cima_ve.api.seller_pos import (
+        _resolve_co_seller,
+        _resolve_company_and_currency,
+        _resolve_effective_seller,
+    )
 
     current_user = frappe.session.user
     if not current_user or current_user == "Guest":
         frappe.throw("Debes iniciar sesión para crear cotizaciones.", frappe.PermissionError)
 
     effective_seller_user, seller_name, _ = _resolve_effective_seller(requested_seller_user=seller_user)
+    co_user, co_name, _, resolved_primary_pct = _resolve_co_seller(
+        co_seller_user=co_seller_user,
+        primary_seller_user=effective_seller_user,
+        primary_seller_pct=primary_seller_pct,
+    )
     parsed_items = json.loads(items) if isinstance(items, str) else items
     validated = validate_quick_invoice_input(customer, parsed_items)
 
@@ -139,6 +150,9 @@ def create_quick_quotation(
     meta_payload = {
         "seller_user": effective_seller_user,
         "seller_name": seller_name,
+        "co_seller_user": co_user,
+        "co_seller_name": co_name,
+        "primary_seller_pct": resolved_primary_pct if co_user else 100.0,
         "sales_channel": sales_channel or "Detal",
         "commission_option": commission_option or sales_channel or "Detal",
         "warehouse": warehouse or "",
@@ -417,6 +431,8 @@ def convert_quotation_to_delivery_note(
         fecha_vencimiento=due_date,
         customer_email=customer_email or "",
         seller_user=meta.get("seller_user") or "",
+        co_seller_user=meta.get("co_seller_user") or "",
+        primary_seller_pct=meta.get("primary_seller_pct") if meta.get("primary_seller_pct") is not None else 50.0,
     )
 
     dn_name = dn_res.get("delivery_note") or ""

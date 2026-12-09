@@ -39,10 +39,17 @@ def get_permission_query_conditions(user: str | None = None, doctype: str | None
     if _is_admin(user, roles) or _is_shared_pos(user, roles):
         return ""
     escaped = frappe.db.escape(user)
-    return (
+    primary_cond = (
         "(LOWER(COALESCE(NULLIF(`tabDelivery Note`.`ve_vendedor_usuario`, ''), "
         f"`tabDelivery Note`.`owner`)) = LOWER({escaped}))"
     )
+    try:
+        has_co = frappe.get_meta("Delivery Note").has_field("ve_co_vendedor_usuario")
+    except Exception:
+        has_co = False
+    if has_co:
+        return f"({primary_cond} OR LOWER(COALESCE(`tabDelivery Note`.`ve_co_vendedor_usuario`, '')) = LOWER({escaped}))"
+    return primary_cond
 
 
 def has_permission(doc, ptype: str | None = None, user: str | None = None, **kwargs) -> bool:
@@ -58,6 +65,9 @@ def has_permission(doc, ptype: str | None = None, user: str | None = None, **kwa
     if not doc or isinstance(doc, str):
         return True
     seller = ((getattr(doc, "ve_vendedor_usuario", None) or "").strip() or (getattr(doc, "owner", None) or "").strip())
-    if not seller or seller.lower() != user.lower():
-        return False
-    return True
+    co_seller = (getattr(doc, "ve_co_vendedor_usuario", None) or "").strip()
+    if seller and seller.lower() == user.lower():
+        return True
+    if co_seller and co_seller.lower() == user.lower():
+        return True
+    return False

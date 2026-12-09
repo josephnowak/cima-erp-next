@@ -697,12 +697,15 @@ def create_quick_delivery_note(
     fecha_vencimiento: str = "",
     customer_email: str = "",
     seller_user: str = "",
+    co_seller_user: str = "",
+    primary_seller_pct: float | str = 50.0,
     client_package: int | bool = 0,
 ) -> dict:
     """Crea y confirma una Nota de Entrega (Delivery Note): descuenta inventario sin cobrar dinero aún."""
     import frappe
     from cima_ve.api.seller_pos import (
         _apply_required_sales_metadata,
+        _resolve_co_seller,
         _resolve_company_and_currency,
         _resolve_effective_seller,
     )
@@ -711,6 +714,11 @@ def create_quick_delivery_note(
     effective_seller_user, seller_name, resolved_sales_person = _resolve_effective_seller(
         requested_seller_user=seller_user,
         requested_sales_person=sales_person,
+    )
+    co_user, co_name, co_sales_person, resolved_primary_pct = _resolve_co_seller(
+        co_seller_user=co_seller_user,
+        primary_seller_user=effective_seller_user,
+        primary_seller_pct=primary_seller_pct,
     )
 
     try:
@@ -808,7 +816,18 @@ def create_quick_delivery_note(
         sales_channel=effective_channel,
         sales_person=resolved_sales_person,
         seller_user=effective_seller_user,
+        co_sales_person=co_sales_person,
+        primary_seller_pct=resolved_primary_pct if co_user else 100.0,
     )
+    if co_user:
+        if doc.meta.has_field("ve_co_vendedor_usuario"):
+            doc.ve_co_vendedor_usuario = co_user
+        if doc.meta.has_field("ve_co_vendedor_nombre"):
+            doc.ve_co_vendedor_nombre = co_name
+        if doc.meta.has_field("ve_vendedor_pct"):
+            doc.ve_vendedor_pct = resolved_primary_pct
+    elif doc.meta.has_field("ve_vendedor_pct"):
+        doc.ve_vendedor_pct = 100.0
     doc.run_method("set_missing_values")
 
     if custom_price_map:
@@ -989,7 +1008,19 @@ def create_quick_delivery_note(
             "user": getattr(doc, "ve_vendedor_usuario", None) or effective_seller_user,
             "fullname": getattr(doc, "ve_vendedor_nombre", None) or seller_name,
             "sales_person": resolved_sales_person,
+            "share_pct": resolved_primary_pct if co_user else 100.0,
         },
+        "co_seller": (
+            {
+                "user": co_user,
+                "fullname": co_name,
+                "sales_person": co_sales_person,
+                "share_pct": round(100.0 - resolved_primary_pct, 2),
+            }
+            if co_user
+            else None
+        ),
+        "is_shared_sale": bool(co_user),
     }
 
 
@@ -1071,6 +1102,9 @@ def _get_delivery_notes(
     has_fecha_venc = dn_meta.has_field("ve_ne_fecha_vencimiento")
     has_vendedor_user = dn_meta.has_field("ve_vendedor_usuario")
     has_vendedor_name = dn_meta.has_field("ve_vendedor_nombre")
+    has_co_vendedor_user = dn_meta.has_field("ve_co_vendedor_usuario")
+    has_co_vendedor_name = dn_meta.has_field("ve_co_vendedor_nombre")
+    has_vendedor_pct = dn_meta.has_field("ve_vendedor_pct")
     has_fecha_res = dn_meta.has_field("ve_ne_fecha_resolucion")
     has_user_res = dn_meta.has_field("ve_ne_usuario_resolucion")
     has_metodo = dn_meta.has_field("ve_ne_metodo_pago")
@@ -1118,13 +1152,25 @@ def _get_delivery_notes(
         params["to_date"] = to_date
     if not can_view_all:
         if has_vendedor_user:
-            conditions.append("LOWER(COALESCE(NULLIF(dn.ve_vendedor_usuario, ''), dn.owner)) = LOWER(%(current_user)s)")
+            primary_expr = "LOWER(COALESCE(NULLIF(dn.ve_vendedor_usuario, ''), dn.owner)) = LOWER(%(current_user)s)"
+            if has_co_vendedor_user:
+                conditions.append(
+                    f"({primary_expr} OR LOWER(COALESCE(dn.ve_co_vendedor_usuario, '')) = LOWER(%(current_user)s))"
+                )
+            else:
+                conditions.append(primary_expr)
         else:
             conditions.append("LOWER(dn.owner) = LOWER(%(current_user)s)")
         params["current_user"] = current_user
     elif seller:
         if has_vendedor_user:
-            conditions.append("COALESCE(NULLIF(dn.ve_vendedor_usuario, ''), dn.owner) = %(seller)s")
+            primary_expr = "COALESCE(NULLIF(dn.ve_vendedor_usuario, ''), dn.owner) = %(seller)s"
+            if has_co_vendedor_user:
+                conditions.append(
+                    f"({primary_expr} OR COALESCE(dn.ve_co_vendedor_usuario, '') = %(seller)s)"
+                )
+            else:
+                conditions.append(primary_expr)
         else:
             conditions.append("dn.owner = %(seller)s")
         params["seller"] = seller
@@ -1157,6 +1203,9 @@ def _get_delivery_notes(
         "dn.status",
         "COALESCE(NULLIF(dn.ve_vendedor_usuario, ''), dn.owner) AS seller_user" if has_vendedor_user else "dn.owner AS seller_user",
         "dn.ve_vendedor_nombre AS seller_name" if has_vendedor_name else "'' AS seller_name",
+        "dn.ve_co_vendedor_usuario AS co_seller_user" if has_co_vendedor_user else "'' AS co_seller_user",
+        "dn.ve_co_vendedor_nombre AS co_seller_name" if has_co_vendedor_name else "'' AS co_seller_name",
+        "dn.ve_vendedor_pct AS ve_vendedor_pct" if has_vendedor_pct else "100 AS ve_vendedor_pct",
         "dn.ve_ne_estado AS ve_ne_estado" if has_estado else "'' AS ve_ne_estado",
         "dn.ve_ne_fecha_vencimiento AS ve_ne_fecha_vencimiento" if has_fecha_venc else "NULL AS ve_ne_fecha_vencimiento",
         "dn.ve_ne_fecha_resolucion AS ve_ne_fecha_resolucion" if has_fecha_res else "NULL AS ve_ne_fecha_resolucion",
@@ -1246,6 +1295,11 @@ def _get_delivery_notes(
             if user not in seller_names:
                 seller_names[user] = frappe.utils.get_fullname(user) or user
             r["seller_name"] = seller_names[user]
+        if not r.get("co_seller_name") and r.get("co_seller_user"):
+            co_u = r["co_seller_user"]
+            if co_u not in seller_names:
+                seller_names[co_u] = frappe.utils.get_fullname(co_u) or co_u
+            r["co_seller_name"] = seller_names[co_u]
 
         is_cancelled = int(r.get("docstatus") or 0) == 2 or (r.get("ve_ne_estado") or "") == "Cancelada"
         is_excluded_channel = is_non_commission_channel(
@@ -1381,7 +1435,13 @@ def _get_delivery_notes(
             rt_conds.append("COALESCE(NULLIF(dn.ve_ne_estado, ''), 'Pendiente') != 'Cancelada'")
         if not can_view_all:
             if has_vendedor_user:
-                rt_conds.append("LOWER(COALESCE(NULLIF(dn.ve_vendedor_usuario, ''), dn.owner)) = LOWER(%(current_user)s)")
+                rt_primary = "LOWER(COALESCE(NULLIF(dn.ve_vendedor_usuario, ''), dn.owner)) = LOWER(%(current_user)s)"
+                if has_co_vendedor_user:
+                    rt_conds.append(
+                        f"({rt_primary} OR LOWER(COALESCE(dn.ve_co_vendedor_usuario, '')) = LOWER(%(current_user)s))"
+                    )
+                else:
+                    rt_conds.append(rt_primary)
             else:
                 rt_conds.append("LOWER(dn.owner) = LOWER(%(current_user)s)")
             rt_params["current_user"] = current_user
@@ -1438,7 +1498,14 @@ def _get_delivery_notes(
             payment_options.append(default_m)
 
     if can_view_all:
-        sellers = sorted({n.get("seller_user") for n in rows if n.get("seller_user")})
+        sellers = sorted(
+            {
+                u
+                for n in rows
+                for u in (n.get("seller_user"), n.get("co_seller_user"))
+                if u
+            }
+        )
         seller_options = [
             {"user": u, "fullname": seller_names.get(u) or frappe.utils.get_fullname(u) or u}
             for u in sellers
@@ -1447,6 +1514,19 @@ def _get_delivery_notes(
         seller_options = [
             {"user": current_user, "fullname": frappe.utils.get_fullname(current_user) or current_user}
         ]
+
+    all_selectable_sellers = []
+    if is_admin:
+        try:
+            from cima_ve.api.seller_pos import _fetch_enabled_sales_persons, _get_selectable_sellers
+
+            all_selectable_sellers = _get_selectable_sellers(
+                current_user,
+                _fetch_enabled_sales_persons(),
+                exclude_current=False,
+            )
+        except Exception:
+            all_selectable_sellers = seller_options
 
     if is_shared_pos:
         summarized["commission_by_seller"] = []
@@ -1502,6 +1582,7 @@ def _get_delivery_notes(
         "is_shared_pos": is_shared_pos,
         "can_filter_sellers": can_view_all,
         "can_process_warranty": can_process_warranty,
+        "can_edit_shared_sellers": is_admin,
         "show_financials": not is_shared_pos,
         "current_user": current_user,
         "iva_rate": iva_rate,
@@ -1510,11 +1591,99 @@ def _get_delivery_notes(
         "payment_method_currencies": {m: get_payment_method_currency(m) for m in payment_options},
         "destination_banks": list(DESTINATION_BANKS),
         "sellers": seller_options,
+        "all_sellers": all_selectable_sellers or seller_options,
         "exchange_rate": fx_snapshot,
         "commission_enabled": comm_enabled and not is_shared_pos,
         "commission_rules": [] if is_shared_pos else comm_rules,
     }
     return summarized
+
+
+@whitelist()
+def update_delivery_note_sellers(
+    delivery_note: str,
+    seller_user: str = "",
+    co_seller_user: str = "",
+    primary_seller_pct: float | str = 50.0,
+) -> dict:
+    """Asigna o actualiza los vendedores (1 o 2 en venta compartida) y su % de comisión en una Nota de Entrega existente."""
+    import frappe
+    from cima_ve.api.seller_pos import _resolve_co_seller, _resolve_effective_seller
+
+    frappe.only_for(["System Manager", "Accounts Manager", "Sales Manager"])
+
+    dn_name = (delivery_note or "").strip()
+    if not dn_name or not frappe.db.exists("Delivery Note", dn_name):
+        frappe.throw("No existe la Nota de Entrega indicada.")
+
+    doc = frappe.get_doc("Delivery Note", dn_name)
+    if doc.docstatus == 2 or (getattr(doc, "ve_ne_estado", None) or "") == "Cancelada":
+        frappe.throw("No se pueden cambiar los vendedores de una Nota de Entrega cancelada.")
+
+    if frappe.db.table_exists("Cima Commission Payout"):
+        settled = frappe.db.sql(
+            """
+            SELECT p.name, p.seller_name
+            FROM `tabCima Commission Payout Item` i
+            INNER JOIN `tabCima Commission Payout` p ON p.name = i.parent
+            WHERE p.status = 'Pagada' AND i.delivery_note = %(dn)s
+            LIMIT 1
+            """,
+            {"dn": dn_name},
+            as_dict=True,
+        )
+        if settled:
+            frappe.throw(
+                f"Esta nota ya fue liquidada en el pago de comisión {settled[0]['name']} ({settled[0].get('seller_name') or ''}). "
+                "Anula primero esa liquidación si necesitas cambiar el reparto de vendedores."
+            )
+
+    target_primary = (seller_user or "").strip() or (getattr(doc, "ve_vendedor_usuario", None) or doc.owner or "").strip()
+    primary_user, primary_name, _ = _resolve_effective_seller(requested_seller_user=target_primary)
+    co_user, co_name, _, resolved_primary_pct = _resolve_co_seller(
+        co_seller_user=co_seller_user,
+        primary_seller_user=primary_user,
+        primary_seller_pct=primary_seller_pct,
+    )
+
+    updates: dict = {}
+    if doc.meta.has_field("ve_vendedor_usuario"):
+        updates["ve_vendedor_usuario"] = primary_user
+    if doc.meta.has_field("ve_vendedor_nombre"):
+        updates["ve_vendedor_nombre"] = primary_name
+    if doc.meta.has_field("ve_co_vendedor_usuario"):
+        updates["ve_co_vendedor_usuario"] = co_user or None
+    if doc.meta.has_field("ve_co_vendedor_nombre"):
+        updates["ve_co_vendedor_nombre"] = co_name or None
+    if doc.meta.has_field("ve_vendedor_pct"):
+        updates["ve_vendedor_pct"] = resolved_primary_pct if co_user else 100.0
+
+    if updates:
+        frappe.db.set_value("Delivery Note", dn_name, updates, update_modified=True)
+
+    current_user = frappe.session.user
+    if co_user:
+        co_pct = round(100.0 - resolved_primary_pct, 2)
+        audit_msg = (
+            f"Venta configurada como compartida por {current_user}: "
+            f"{primary_name} ({resolved_primary_pct:.0f}%) + {co_name} ({co_pct:.0f}%)."
+        )
+    else:
+        audit_msg = f"Vendedor actualizado por {current_user}: {primary_name} (100%)."
+    doc.flags.ignore_permissions = True
+    doc.add_comment("Comment", audit_msg)
+
+    return {
+        "ok": True,
+        "delivery_note": dn_name,
+        "seller_user": primary_user,
+        "seller_name": primary_name,
+        "co_seller_user": co_user,
+        "co_seller_name": co_name,
+        "seller_share_pct": resolved_primary_pct if co_user else 100.0,
+        "co_seller_share_pct": round(100.0 - resolved_primary_pct, 2) if co_user else 0.0,
+        "is_shared_sale": bool(co_user),
+    }
 
 
 @whitelist()

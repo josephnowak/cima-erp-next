@@ -164,6 +164,12 @@ class CimaNotasEntrega {
 			if (note) this.openWarrantyDialog(note);
 		});
 
+		root.on("click", "[data-share-dn]", (e) => {
+			const dnName = $(e.currentTarget).attr("data-share-dn");
+			const note = (this.data?.notes || []).find((n) => n.name === dnName);
+			if (note) this.openShareSellersDialog(note);
+		});
+
 		root.on("click", "[data-attach-proof-client]", (e) => {
 			const cust = $(e.currentTarget).attr("data-attach-proof-client");
 			const client = (this.data?.clients || []).find((c) => c.customer === cust);
@@ -418,12 +424,14 @@ class CimaNotasEntrega {
 
 						const isPaidOrPartial = n.ve_ne_estado === "Pagada" || n.ve_ne_estado === "Pago Parcial";
 						const canWarranty = Boolean(cfg.can_process_warranty || isAdmin) && n.ve_ne_estado !== "Cancelada";
+						const canShareSellers = Boolean(cfg.can_edit_shared_sellers || isAdmin) && n.ve_ne_estado !== "Cancelada";
 						const canRevert = isAdmin && n.ve_ne_estado !== "Cancelada";
 						const canUndoPayment = isAdmin && isPaidOrPartial;
 						const actionsHtml = `
 							<div class="cima-ne-actions">
 								<button type="button" class="btn btn-xs btn-default" data-doc-dn="${frappe.utils.escape_html(n.name)}" title="Generar documento imprimible">📄 Documento</button>
 								${canWarranty ? `<button type="button" class="btn btn-xs btn-info" data-warranty-dn="${frappe.utils.escape_html(n.name)}" title="Registrar cambio por garantía (mueve unidad dañada a Garantías / Defectuosos y descuenta el reemplazo sin afectar pagos ni comisiones)">🔁 Garantía</button>` : ""}
+								${canShareSellers ? `<button type="button" class="btn btn-xs btn-default" data-share-dn="${frappe.utils.escape_html(n.name)}" title="Compartir esta venta entre 2 vendedores o ajustar su % de comisión">🤝 Compartir</button>` : ""}
 								${isPaidOrPartial ? `<button type="button" class="btn btn-xs btn-default" data-attach-proof-dn="${frappe.utils.escape_html(n.name)}" title="Adjuntar o cambiar captura de pago">📎 Capture</button>` : ""}
 								${canUndoPayment ? `<button type="button" class="btn btn-xs btn-warning" data-undo-pay-dn="${frappe.utils.escape_html(n.name)}" title="Anula solo el pago y deja la nota Pendiente sin borrar productos">↩️ Deshacer pago</button>` : ""}
 								${canRevert ? `<button type="button" class="btn btn-xs btn-danger" data-revert-dn="${frappe.utils.escape_html(n.name)}">Revertir</button>` : ""}
@@ -472,11 +480,15 @@ class CimaNotasEntrega {
 						const noteTitleHtml = isAdmin
 							? `<a href="/app/delivery-note/${encodeURIComponent(n.name)}"><strong>${frappe.utils.escape_html(n.name)}</strong></a>`
 							: `<strong>${frappe.utils.escape_html(n.name)}</strong>`;
+						const sellerCellHtml = n.is_shared_sale && n.co_seller_name
+							? `<div><strong>${frappe.utils.escape_html(n.seller_name || n.seller_user || "")}</strong> <span class="text-muted small">(${Number(n.seller_share_pct || 50)}%)</span></div>
+							   <div class="small" style="color:#5b21b6;font-weight:600;">🤝 + ${frappe.utils.escape_html(n.co_seller_name)} (${Number(n.co_seller_share_pct || 50)}%)</div>`
+							: frappe.utils.escape_html(n.seller_name || n.seller_user || "");
 						return `
 							<tr>
 								<td>${noteTitleHtml}${originBadge}</td>
 								<td>${frappe.utils.escape_html(n.posting_date || "")}${dueHtml}</td>
-								<td>${frappe.utils.escape_html(n.seller_name || n.seller_user || "")}</td>
+								<td>${sellerCellHtml}</td>
 								<td class="small">${itemsText}${moreItems}${noteDiscBadge}</td>
 								<td class="text-right font-weight-bold">$${Number(n.total_to_pay || n.amount || 0).toFixed(2)}${histBsHtml}<div class="small text-muted">Resta: $${Number(n.remaining_amount || 0).toFixed(2)}</div></td>
 								${showFinancials ? `<td>${commissionCellHtml}</td>` : ""}
@@ -1501,6 +1513,109 @@ class CimaNotasEntrega {
 		d.show();
 		d.fields_dict.exchange_mode.$input.on("change", syncMode);
 		syncMode();
+	}
+
+	openShareSellersDialog(note) {
+		const cfg = this.data?.config || {};
+		const sellerPool = (Array.isArray(cfg.all_sellers) && cfg.all_sellers.length)
+			? cfg.all_sellers
+			: (cfg.sellers || []);
+		const sellerOpts = sellerPool.map((s) => ({
+			label: `${s.fullname || s.user} (${s.user})`,
+			value: s.user,
+		}));
+		if (note.seller_user && !sellerOpts.some((o) => o.value === note.seller_user)) {
+			sellerOpts.unshift({
+				label: `${note.seller_name || note.seller_user} (${note.seller_user})`,
+				value: note.seller_user,
+			});
+		}
+		const coSellerOpts = [
+			{ label: "-- Sin compartir (100% Vendedor Principal) --", value: "" },
+			...sellerOpts,
+		];
+
+		const d = new frappe.ui.Dialog({
+			title: `🤝 Compartir Venta — ${note.name}`,
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "info_html",
+					options: `
+						<div class="alert alert-info" style="margin-bottom:10px;">
+							<div><strong>Cliente:</strong> ${frappe.utils.escape_html(note.customer_name || note.customer || "")}</div>
+							<div><strong>Total Nota:</strong> $${Number(note.total_to_pay || note.amount || 0).toFixed(2)} · <strong>Comisión Total:</strong> $${Number(note.commission_amount || 0).toFixed(2)}</div>
+							<div class="small mt-1">Al seleccionar un segundo vendedor, la comisión y la venta se reparten automáticamente en <strong>Comisiones Semanales</strong> y ambos vendedores verán la nota.</div>
+						</div>
+					`,
+				},
+				{
+					label: "Vendedor Principal",
+					fieldname: "seller_user",
+					fieldtype: "Select",
+					reqd: 1,
+					options: sellerOpts,
+					default: note.seller_user || "",
+				},
+				{
+					label: "Segundo Vendedor (Venta Compartida)",
+					fieldname: "co_seller_user",
+					fieldtype: "Select",
+					options: coSellerOpts,
+					default: note.co_seller_user || "",
+				},
+				{
+					label: "% para Vendedor Principal",
+					fieldname: "primary_seller_pct",
+					fieldtype: "Float",
+					default: note.is_shared_sale ? Number(note.seller_share_pct || 50) : 50,
+					description: "Ej: 50 para 50% / 50%. El segundo vendedor recibe automáticamente el resto (100% - este valor).",
+				},
+			],
+			primary_action_label: "Guardar Reparto",
+			primary_action: (values) => {
+				const primary = (values.seller_user || "").trim();
+				const co = (values.co_seller_user || "").trim();
+				const pct = Number(values.primary_seller_pct || 50);
+				if (co && co.toLowerCase() === primary.toLowerCase()) {
+					frappe.msgprint("El segundo vendedor debe ser distinto al vendedor principal.");
+					return;
+				}
+				if (co && (isNaN(pct) || pct < 1 || pct > 99)) {
+					frappe.msgprint("El porcentaje para una venta compartida debe estar entre 1% y 99%.");
+					return;
+				}
+				frappe.call({
+					method: "cima_ve.api.delivery_notes.update_delivery_note_sellers",
+					args: {
+						delivery_note: note.name,
+						seller_user: primary,
+						co_seller_user: co,
+						primary_seller_pct: co ? pct : 100,
+					},
+					freeze: true,
+					freeze_message: "Guardando reparto de vendedores...",
+					callback: (r) => {
+						if (r.message && r.message.ok) {
+							d.hide();
+							const msg = r.message.is_shared_sale
+								? `Venta compartida guardada: ${r.message.seller_name} (${r.message.seller_share_pct}%) + ${r.message.co_seller_name} (${r.message.co_seller_share_pct}%)`
+								: `Vendedor actualizado: ${r.message.seller_name} (100%)`;
+							frappe.show_alert({ message: msg, indicator: "green" });
+							this.loadNotes();
+						}
+					},
+				});
+			},
+		});
+
+		const syncPctField = () => {
+			const hasCo = Boolean((d.get_value("co_seller_user") || "").trim());
+			d.set_df_property("primary_seller_pct", "hidden", hasCo ? 0 : 1);
+		};
+		d.show();
+		d.fields_dict.co_seller_user.$input.on("change", syncPctField);
+		syncPctField();
 	}
 
 	openUndoPaymentDialog(note) {

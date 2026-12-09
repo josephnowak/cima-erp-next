@@ -27,6 +27,7 @@ class CimaSellerPortal {
 				sales_channels: [],
 				sales_persons: [],
 				seller_options: [],
+				co_seller_options: [],
 				default_price_list: "",
 				default_warehouse: "",
 				default_sales_channel: "Detal",
@@ -40,6 +41,9 @@ class CimaSellerPortal {
 			commissionOption: "",
 			selectedSellerUser: "",
 			selectedSalesPerson: "",
+			sharedSaleEnabled: false,
+			coSellerUser: "",
+			primarySellerPct: 50,
 			dueDate: "",
 			selectedCustomer: null,
 			applyAutoDiscount: true,
@@ -226,6 +230,28 @@ class CimaSellerPortal {
 							<div id="cima-admin-seller-box" class="form-group mt-1 mb-2" style="display: none;">
 								<label class="control-label" for="cima-seller-select" id="cima-seller-select-label">Vendedor asignado (Caja / Admin)</label>
 								<select id="cima-seller-select" class="form-control"></select>
+							</div>
+							<div id="cima-shared-seller-box" class="form-group mt-1 mb-2" style="padding:8px 10px;border:1px dashed #cbd5e1;border-radius:8px;background:#f8fafc;">
+								<label class="d-flex align-items-center mb-0" style="gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
+									<input type="checkbox" id="cima-enable-shared-sale" />
+									<span>🤝 Compartir venta entre 2 vendedores</span>
+								</label>
+								<div id="cima-shared-seller-fields" style="display:none;margin-top:8px;">
+									<div class="mb-2">
+										<label class="control-label small mb-1" for="cima-co-seller-select">Segundo vendedor (comparte comisión)</label>
+										<select id="cima-co-seller-select" class="form-control input-sm"></select>
+									</div>
+									<div>
+										<label class="control-label small mb-1" for="cima-primary-seller-pct">Reparto de comisión (%)</label>
+										<select id="cima-primary-seller-pct" class="form-control input-sm">
+											<option value="50" selected>50% Principal / 50% Segundo (Partes iguales)</option>
+											<option value="60">60% Principal / 40% Segundo</option>
+											<option value="70">70% Principal / 30% Segundo</option>
+											<option value="40">40% Principal / 60% Segundo</option>
+											<option value="30">30% Principal / 70% Segundo</option>
+										</select>
+									</div>
+								</div>
 							</div>
 
 							<div id="cima-cart-items">
@@ -444,6 +470,7 @@ class CimaSellerPortal {
 			root.find("#cima-enable-discount").prop("checked", false);
 			root.find("#cima-discount-pct").val("0");
 			root.find("#cima-manual-discount-box").hide();
+			this.resetSharedSaleControls();
 			this.state.lastInvoiceResult = null;
 			this.state.lastQuotationResult = null;
 			this.renderResultBanner();
@@ -510,6 +537,28 @@ class CimaSellerPortal {
 				);
 			}
 			this.updateEmitButtonState();
+			this.refreshCoSellerOptions();
+		});
+
+		root.on("change", "#cima-enable-shared-sale", (e) => {
+			const enabled = $(e.target).is(":checked");
+			this.state.sharedSaleEnabled = enabled;
+			root.find("#cima-shared-seller-fields").toggle(enabled);
+			if (!enabled) {
+				this.state.coSellerUser = "";
+				root.find("#cima-co-seller-select").val("");
+			} else {
+				this.refreshCoSellerOptions();
+			}
+		});
+
+		root.on("change", "#cima-co-seller-select", (e) => {
+			this.state.coSellerUser = ($(e.target).val() || "").trim();
+		});
+
+		root.on("change", "#cima-primary-seller-pct", (e) => {
+			const val = parseFloat($(e.target).val());
+			this.state.primarySellerPct = !isNaN(val) && val >= 1 && val <= 99 ? val : 50;
 		});
 
 		root.on("change", "#cima-sales-channel", (e) => {
@@ -770,6 +819,7 @@ class CimaSellerPortal {
 				}
 
 				this._inventoryReady = true;
+				this.refreshCoSellerOptions();
 				this.loadInventory();
 				this.updateSummaryFromCart();
 				if (this.pendingClientPackageDraft) {
@@ -784,6 +834,42 @@ class CimaSellerPortal {
 	getBsRate() {
 		const fx = this.state.bootstrap?.exchange_rate || {};
 		return Number(fx.adjusted_rate || fx.bcv_rate || 0);
+	}
+
+	resetSharedSaleControls() {
+		this.state.sharedSaleEnabled = false;
+		this.state.coSellerUser = "";
+		this.state.primarySellerPct = 50;
+		this.wrapper.find("#cima-enable-shared-sale").prop("checked", false);
+		this.wrapper.find("#cima-co-seller-select").val("");
+		this.wrapper.find("#cima-primary-seller-pct").val("50");
+		this.wrapper.find("#cima-shared-seller-fields").hide();
+	}
+
+	refreshCoSellerOptions() {
+		const boot = this.state.bootstrap || {};
+		const raw = (Array.isArray(boot.co_seller_options) && boot.co_seller_options.length)
+			? boot.co_seller_options
+			: (Array.isArray(boot.seller_options) ? boot.seller_options : []);
+		const primaryLower = (this.state.selectedSellerUser || boot.current_user || "").trim().toLowerCase();
+		const filtered = raw.filter((s) => (s.user || "").trim().toLowerCase() !== primaryLower);
+		const sel = this.wrapper.find("#cima-co-seller-select");
+		const prev = (this.state.coSellerUser || "").trim();
+		const optsHtml = `<option value="">-- Seleccionar segundo vendedor --</option>` + filtered
+			.map((s) => {
+				const u = s.user || "";
+				const fn = s.fullname || u;
+				return `<option value="${frappe.utils.escape_html(u)}">${frappe.utils.escape_html(fn)}</option>`;
+			})
+			.join("");
+		sel.html(optsHtml);
+		if (prev && filtered.some((s) => (s.user || "").toLowerCase() === prev.toLowerCase())) {
+			sel.val(prev);
+		} else {
+			this.state.coSellerUser = "";
+			sel.val("");
+		}
+		this.wrapper.find("#cima-shared-seller-box").toggle(filtered.length > 0);
 	}
 
 	formatBs(amount) {
@@ -1342,6 +1428,15 @@ class CimaSellerPortal {
 			this.wrapper.find("#cima-seller-select").focus();
 			return;
 		}
+		if (this.state.sharedSaleEnabled) {
+			const coSeller = (this.state.coSellerUser || this.wrapper.find("#cima-co-seller-select").val() || "").trim();
+			if (!coSeller) {
+				frappe.msgprint("Selecciona el segundo vendedor para esta venta compartida (o desmarca la casilla).");
+				this.wrapper.find("#cima-co-seller-select").focus();
+				return;
+			}
+			this.state.coSellerUser = coSeller;
+		}
 		this.state.dueDate = dueDate;
 		const btn = this.wrapper.find("#cima-btn-emit");
 		btn.prop("disabled", true).text("Emitiendo Nota de Entrega...");
@@ -1366,6 +1461,10 @@ class CimaSellerPortal {
 				submitArgs.sales_person = this.state.selectedSalesPerson;
 			}
 		}
+		if (this.state.sharedSaleEnabled && this.state.coSellerUser) {
+			submitArgs.co_seller_user = this.state.coSellerUser;
+			submitArgs.primary_seller_pct = Number(this.state.primarySellerPct || 50);
+		}
 
 		frappe.call({
 			method: "cima_ve.api.delivery_notes.create_quick_delivery_note",
@@ -1387,6 +1486,7 @@ class CimaSellerPortal {
 					this.wrapper.find("#cima-enable-discount").prop("checked", false);
 					this.wrapper.find("#cima-discount-pct").val("0");
 					this.wrapper.find("#cima-manual-discount-box").hide();
+					this.resetSharedSaleControls();
 					if (this.requiresSellerSelection()) {
 						this.state.selectedSellerUser = "";
 						this.state.selectedSalesPerson = "";
@@ -1394,6 +1494,7 @@ class CimaSellerPortal {
 						this.wrapper.find("#cima-logged-seller-badge").html(
 							`<span style="color:#b45309;font-weight:600;">Selecciona el vendedor antes de emitir</span>`
 						);
+						this.refreshCoSellerOptions();
 					}
 					this.renderCart();
 					this.renderResultBanner();
@@ -1416,6 +1517,15 @@ class CimaSellerPortal {
 			this.wrapper.find("#cima-seller-select").focus();
 			return;
 		}
+		if (this.state.sharedSaleEnabled) {
+			const coSeller = (this.state.coSellerUser || this.wrapper.find("#cima-co-seller-select").val() || "").trim();
+			if (!coSeller) {
+				frappe.msgprint("Selecciona el segundo vendedor para esta cotización compartida (o desmarca la casilla).");
+				this.wrapper.find("#cima-co-seller-select").focus();
+				return;
+			}
+			this.state.coSellerUser = coSeller;
+		}
 
 		const btn = this.wrapper.find("#cima-btn-quote");
 		const origLabel = "📋 GUARDAR COMO COTIZACIÓN (Sin descontar stock)";
@@ -1435,6 +1545,10 @@ class CimaSellerPortal {
 		};
 		if (this.canSelectSeller() && this.state.selectedSellerUser) {
 			submitArgs.seller_user = this.state.selectedSellerUser;
+		}
+		if (this.state.sharedSaleEnabled && this.state.coSellerUser) {
+			submitArgs.co_seller_user = this.state.coSellerUser;
+			submitArgs.primary_seller_pct = Number(this.state.primarySellerPct || 50);
 		}
 
 		frappe.call({
@@ -1458,6 +1572,7 @@ class CimaSellerPortal {
 					this.wrapper.find("#cima-enable-discount").prop("checked", false);
 					this.wrapper.find("#cima-discount-pct").val("0");
 					this.wrapper.find("#cima-manual-discount-box").hide();
+					this.resetSharedSaleControls();
 					this.renderCart();
 					this.renderResultBanner();
 					frappe.show_alert({
@@ -1708,7 +1823,11 @@ class CimaSellerPortal {
 			return;
 		}
 		const seller = res.seller || {};
-		const sellerLabel = seller.fullname || seller.user || frappe.session.user_fullname || frappe.session.user || "";
+		const coSeller = res.co_seller || null;
+		const primaryLabel = seller.fullname || seller.user || frappe.session.user_fullname || frappe.session.user || "";
+		const sellerLabel = (res.is_shared_sale && coSeller)
+			? `🤝 ${primaryLabel} (${Number(seller.share_pct || 50)}%) + ${coSeller.fullname || coSeller.user} (${Number(coSeller.share_pct || 50)}%)`
+			: primaryLabel;
 		const docName = res.delivery_note || res.invoice_name || "";
 		const pdfHref = docName
 			? `/api/method/cima_ve.api.delivery_notes.download_delivery_note_pdf?delivery_note=${encodeURIComponent(docName)}`

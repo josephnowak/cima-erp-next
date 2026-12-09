@@ -4,7 +4,9 @@ import html
 from datetime import date
 
 from cima_ve.services.delivery_note_service import (
+    allocate_amount_by_shares,
     compute_note_commission_currency_split,
+    get_note_seller_shares,
     is_cash_payment_method,
     is_non_commission_channel,
     parse_payment_history,
@@ -81,9 +83,20 @@ def _in_date_range(iso_date: str, from_date: str = "", to_date: str = "") -> boo
     return True
 
 
+def _is_note_settled_for_seller(
+    dn_name: str,
+    seller_user: str,
+    settled_plain: set[str],
+    settled_pairs: set[tuple[str, str]],
+) -> bool:
+    if dn_name in settled_plain:
+        return True
+    return (dn_name, (seller_user or "").strip().lower()) in settled_pairs
+
+
 def classify_commission_notes(
     notes: list[dict],
-    settled_dn_names: set[str] | list[str],
+    settled_dn_names: set[str] | set[tuple[str, str]] | list,
     open_advances: list[dict] | None = None,
     *,
     from_date: str = "",
@@ -91,14 +104,29 @@ def classify_commission_notes(
     include_prior_unsettled: bool = True,
     fallback_bs_rate: float = 0.0,
     bcv_rate: float = 0.0,
+    seller_filter: str = "",
 ) -> dict:
     """Clasifica Notas de Entrega activas en:
     - payable_by_seller: notas Pagadas al 100% cuya comisión aún no ha sido liquidada al vendedor.
     - future_by_seller: notas Pendientes o en Pago Parcial (comisión futura + tope sugerido para avance).
+    Soporta ventas compartidas entre 2 vendedores liquidando cada parte independientemente.
     """
-    settled_set = {str(n).strip() for n in (settled_dn_names or []) if str(n).strip()}
+    settled_plain: set[str] = set()
+    settled_pairs: set[tuple[str, str]] = set()
+    for entry in settled_dn_names or []:
+        if isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            dn_k = str(entry[0] or "").strip()
+            s_k = str(entry[1] or "").strip().lower()
+            if dn_k and s_k:
+                settled_pairs.add((dn_k, s_k))
+        else:
+            dn_k = str(entry or "").strip()
+            if dn_k:
+                settled_plain.add(dn_k)
+
     clean_from = _to_iso_date(from_date)
     clean_to = _to_iso_date(to_date)
+    clean_seller_filter = (seller_filter or "").strip().lower()
 
     advances_by_seller: dict[str, list[dict]] = {}
     for adv in open_advances or []:
@@ -135,9 +163,7 @@ def classify_commission_notes(
             continue
 
         dn_name = str(n.get("name") or "").strip()
-        seller_user = str(n.get("seller_user") or n.get("ve_vendedor_usuario") or n.get("owner") or "").strip()
-        seller_name = str(n.get("seller_name") or n.get("ve_vendedor_nombre") or seller_user).strip()
-        s_key = seller_user.lower()
+        shares = get_note_seller_shares(n)
         split = compute_note_commission_currency_split(n, fallback_bs_rate=fallback_bs_rate)
         paid_date = extract_note_paid_date(n)
         has_proof = note_has_client_proof(n)
@@ -145,111 +171,141 @@ def classify_commission_notes(
         paid_amount = round(float(n.get("paid_amount") if n.get("paid_amount") is not None else (n.get("ve_ne_monto_pagado") or 0.0)), 2)
         remaining_amount = round(float(n.get("remaining_amount") if n.get("remaining_amount") is not None else max(total_to_pay - paid_amount, 0.0)), 2)
 
-        if estado == "Pagada":
-            if dn_name in settled_set:
-                continue
-            in_period = _in_date_range(paid_date, clean_from, clean_to)
-            is_prior = bool(clean_from and paid_date and paid_date < clean_from)
-            if not in_period:
-                if not (include_prior_unsettled and is_prior):
-                    continue
+        sale_base = round(float(n.get("net_total") or n.get("amount") or total_to_pay), 2)
+        bcv_bs_total = round(split["commission_bs_usd_equiv"] * bcv_rate, 2) if bcv_rate > 0 else split["commission_bs"]
 
-            bcv_bs_amt = round(split["commission_bs_usd_equiv"] * bcv_rate, 2) if bcv_rate > 0 else split["commission_bs"]
-            row = {
-                "delivery_note": dn_name,
-                "customer": n.get("customer") or "",
-                "customer_name": n.get("customer_name") or n.get("customer") or "",
-                "posting_date": _to_iso_date(n.get("posting_date")),
-                "paid_date": paid_date,
-                "in_selected_period": in_period,
-                "is_prior_unsettled": is_prior,
-                "seller_user": seller_user,
-                "seller_name": seller_name,
-                "sale_amount_usd": round(float(n.get("net_total") or n.get("amount") or total_to_pay), 2),
-                "commission_option": n.get("commission_option") or n.get("ve_ne_comision_opcion") or "",
-                "commission_pct": float(n.get("commission_pct") or n.get("ve_ne_comision_pct") or 0.0),
-                "commission_usd_total": comm_total,
-                "commission_usd_part": split["commission_usd"],
-                "commission_bs_usd_equiv": split["commission_bs_usd_equiv"],
-                "commission_bs_amount": bcv_bs_amt,
-                "commission_bs_bcv_amount": bcv_bs_amt,
-                "payment_method": n.get("ve_ne_metodo_pago") or "",
-                "has_client_proof": has_proof,
-                "client_proof_url": (n.get("ve_ne_comprobante_url") or "").strip(),
-            }
-            payable_notes_all.append(row)
-            bucket = payable_sellers.setdefault(
-                s_key,
-                {
+        sale_parts = allocate_amount_by_shares(sale_base, shares)
+        comm_parts = allocate_amount_by_shares(comm_total, shares)
+        usd_parts = allocate_amount_by_shares(split["commission_usd"], shares)
+        bs_eq_parts = allocate_amount_by_shares(split["commission_bs_usd_equiv"], shares)
+        bs_amt_parts = allocate_amount_by_shares(bcv_bs_total, shares)
+        ratio_paid = min(max(paid_amount / total_to_pay, 0.0), 1.0) if total_to_pay > 0 else 0.0
+        prop_comm_total = round(comm_total * ratio_paid, 2) if estado == "Pago Parcial" and paid_amount > 0 else 0.0
+        prop_comm_parts = allocate_amount_by_shares(prop_comm_total, shares)
+
+        for idx, sh in enumerate(shares):
+            seller_user = sh["seller_user"]
+            seller_name = sh["seller_name"]
+            s_key = seller_user.lower()
+            if clean_seller_filter and s_key != clean_seller_filter:
+                continue
+
+            sh_comm_total = comm_parts[idx]
+            if sh_comm_total <= 0:
+                continue
+            sh_usd_part = usd_parts[idx]
+            sh_bs_eq = bs_eq_parts[idx]
+            sh_bs_amt = bs_amt_parts[idx]
+            sh_sale_amt = sale_parts[idx]
+            sh_prop_comm = prop_comm_parts[idx]
+
+            if estado == "Pagada":
+                if _is_note_settled_for_seller(dn_name, seller_user, settled_plain, settled_pairs):
+                    continue
+                in_period = _in_date_range(paid_date, clean_from, clean_to)
+                is_prior = bool(clean_from and paid_date and paid_date < clean_from)
+                if not in_period:
+                    if not (include_prior_unsettled and is_prior):
+                        continue
+
+                row = {
+                    "delivery_note": dn_name,
+                    "customer": n.get("customer") or "",
+                    "customer_name": n.get("customer_name") or n.get("customer") or "",
+                    "posting_date": _to_iso_date(n.get("posting_date")),
+                    "paid_date": paid_date,
+                    "in_selected_period": in_period,
+                    "is_prior_unsettled": is_prior,
                     "seller_user": seller_user,
                     "seller_name": seller_name,
-                    "notes": [],
-                    "notes_count": 0,
-                    "missing_proof_count": 0,
-                    "sales_total_usd": 0.0,
-                    "gross_commission_usd": 0.0,
-                    "commission_usd_part": 0.0,
-                    "commission_bs_usd_equiv": 0.0,
-                    "commission_bs_amount": 0.0,
-                    "commission_bs_bcv_amount": 0.0,
-                    "open_advances_usd": 0.0,
-                    "suggested_net_usd": 0.0,
-                },
-            )
-            bucket["notes"].append(row)
-            bucket["notes_count"] += 1
-            if not has_proof:
-                bucket["missing_proof_count"] += 1
-            bucket["sales_total_usd"] += row["sale_amount_usd"]
-            bucket["gross_commission_usd"] += comm_total
-            bucket["commission_usd_part"] += split["commission_usd"]
-            bucket["commission_bs_usd_equiv"] += split["commission_bs_usd_equiv"]
-            bucket["commission_bs_amount"] += bcv_bs_amt
-            bucket["commission_bs_bcv_amount"] += bcv_bs_amt
-        else:
-            # Pendiente o Pago Parcial -> Futura (no exigible aún)
-            ratio_paid = min(max(paid_amount / total_to_pay, 0.0), 1.0) if total_to_pay > 0 else 0.0
-            prop_comm = round(comm_total * ratio_paid, 2) if estado == "Pago Parcial" and paid_amount > 0 else 0.0
-            row = {
-                "delivery_note": dn_name,
-                "customer": n.get("customer") or "",
-                "customer_name": n.get("customer_name") or n.get("customer") or "",
-                "posting_date": _to_iso_date(n.get("posting_date")),
-                "due_date": _to_iso_date(n.get("ve_ne_fecha_vencimiento")),
-                "estado": estado,
-                "seller_user": seller_user,
-                "seller_name": seller_name,
-                "total_to_pay_usd": total_to_pay,
-                "client_paid_usd": paid_amount,
-                "client_remaining_usd": remaining_amount,
-                "commission_option": n.get("commission_option") or n.get("ve_ne_comision_opcion") or "",
-                "commission_usd_total": comm_total,
-                "proportional_partial_commission_usd": prop_comm,
-            }
-            future_notes_all.append(row)
-            fb = future_sellers.setdefault(
-                s_key,
-                {
+                    "is_shared_sale": bool(sh["is_shared"]),
+                    "share_pct": sh["share_pct"],
+                    "partner_seller_name": sh["partner_name"],
+                    "sale_amount_usd": sh_sale_amt,
+                    "commission_option": n.get("commission_option") or n.get("ve_ne_comision_opcion") or "",
+                    "commission_pct": float(n.get("commission_pct") or n.get("ve_ne_comision_pct") or 0.0),
+                    "commission_usd_total": sh_comm_total,
+                    "commission_usd_part": sh_usd_part,
+                    "commission_bs_usd_equiv": sh_bs_eq,
+                    "commission_bs_amount": sh_bs_amt,
+                    "commission_bs_bcv_amount": sh_bs_amt,
+                    "payment_method": n.get("ve_ne_metodo_pago") or "",
+                    "has_client_proof": has_proof,
+                    "client_proof_url": (n.get("ve_ne_comprobante_url") or "").strip(),
+                }
+                payable_notes_all.append(row)
+                bucket = payable_sellers.setdefault(
+                    s_key,
+                    {
+                        "seller_user": seller_user,
+                        "seller_name": seller_name,
+                        "notes": [],
+                        "notes_count": 0,
+                        "missing_proof_count": 0,
+                        "sales_total_usd": 0.0,
+                        "gross_commission_usd": 0.0,
+                        "commission_usd_part": 0.0,
+                        "commission_bs_usd_equiv": 0.0,
+                        "commission_bs_amount": 0.0,
+                        "commission_bs_bcv_amount": 0.0,
+                        "open_advances_usd": 0.0,
+                        "suggested_net_usd": 0.0,
+                    },
+                )
+                bucket["notes"].append(row)
+                bucket["notes_count"] += 1
+                if not has_proof:
+                    bucket["missing_proof_count"] += 1
+                bucket["sales_total_usd"] += sh_sale_amt
+                bucket["gross_commission_usd"] += sh_comm_total
+                bucket["commission_usd_part"] += sh_usd_part
+                bucket["commission_bs_usd_equiv"] += sh_bs_eq
+                bucket["commission_bs_amount"] += sh_bs_amt
+                bucket["commission_bs_bcv_amount"] += sh_bs_amt
+            else:
+                row = {
+                    "delivery_note": dn_name,
+                    "customer": n.get("customer") or "",
+                    "customer_name": n.get("customer_name") or n.get("customer") or "",
+                    "posting_date": _to_iso_date(n.get("posting_date")),
+                    "due_date": _to_iso_date(n.get("ve_ne_fecha_vencimiento")),
+                    "estado": estado,
                     "seller_user": seller_user,
                     "seller_name": seller_name,
-                    "notes": [],
-                    "notes_count": 0,
-                    "partial_notes_count": 0,
-                    "client_paid_partial_usd": 0.0,
-                    "client_remaining_usd": 0.0,
-                    "future_commission_usd": 0.0,
-                    "partial_advance_ceiling_usd": 0.0,
-                    "open_advances_usd": 0.0,
-                },
-            )
-            fb["notes"].append(row)
-            fb["notes_count"] += 1
-            if estado == "Pago Parcial":
-                fb["partial_notes_count"] += 1
-                fb["client_paid_partial_usd"] += paid_amount
-                fb["partial_advance_ceiling_usd"] += prop_comm
-            fb["client_remaining_usd"] += remaining_amount
-            fb["future_commission_usd"] += comm_total
+                    "is_shared_sale": bool(sh["is_shared"]),
+                    "share_pct": sh["share_pct"],
+                    "partner_seller_name": sh["partner_name"],
+                    "total_to_pay_usd": total_to_pay,
+                    "client_paid_usd": paid_amount,
+                    "client_remaining_usd": remaining_amount,
+                    "commission_option": n.get("commission_option") or n.get("ve_ne_comision_opcion") or "",
+                    "commission_usd_total": sh_comm_total,
+                    "proportional_partial_commission_usd": sh_prop_comm,
+                }
+                future_notes_all.append(row)
+                fb = future_sellers.setdefault(
+                    s_key,
+                    {
+                        "seller_user": seller_user,
+                        "seller_name": seller_name,
+                        "notes": [],
+                        "notes_count": 0,
+                        "partial_notes_count": 0,
+                        "client_paid_partial_usd": 0.0,
+                        "client_remaining_usd": 0.0,
+                        "future_commission_usd": 0.0,
+                        "partial_advance_ceiling_usd": 0.0,
+                        "open_advances_usd": 0.0,
+                    },
+                )
+                fb["notes"].append(row)
+                fb["notes_count"] += 1
+                if estado == "Pago Parcial":
+                    fb["partial_notes_count"] += 1
+                    fb["client_paid_partial_usd"] += paid_amount
+                    fb["partial_advance_ceiling_usd"] += sh_prop_comm
+                fb["client_remaining_usd"] += remaining_amount
+                fb["future_commission_usd"] += sh_comm_total
 
     # Attach open advances to sellers (even if a seller has no payable notes yet, attach to future or keep in open_advances)
     payable_list = []

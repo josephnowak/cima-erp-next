@@ -63,21 +63,32 @@ def _map_bill_payment_method(method: str) -> str:
     return "Otro"
 
 
-def _get_settled_delivery_note_names() -> set[str]:
+def _get_settled_delivery_note_keys() -> set[tuple[str, str]]:
+    """Devuelve el conjunto de (delivery_note, seller_user.lower()) ya liquidados en pagos activos.
+    Usar la pareja (nota, vendedor) permite liquidar independientemente la mitad de cada vendedor
+    en ventas compartidas entre 2 vendedores."""
     import frappe
 
     if not frappe.db.table_exists("Cima Commission Payout"):
         return set()
     rows = frappe.db.sql(
         """
-        SELECT DISTINCT i.delivery_note
+        SELECT DISTINCT i.delivery_note, LOWER(COALESCE(p.seller_user, '')) AS seller_user
         FROM `tabCima Commission Payout Item` i
         INNER JOIN `tabCima Commission Payout` p ON p.name = i.parent
         WHERE p.status = 'Pagada' AND i.delivery_note IS NOT NULL AND i.delivery_note != ''
         """,
         as_dict=True,
     )
-    return {str(r["delivery_note"]).strip() for r in (rows or []) if r.get("delivery_note")}
+    return {
+        (str(r["delivery_note"]).strip(), str(r.get("seller_user") or "").strip().lower())
+        for r in (rows or [])
+        if r.get("delivery_note")
+    }
+
+
+def _get_settled_delivery_note_names() -> set[str]:
+    return {dn for dn, _seller in _get_settled_delivery_note_keys()}
 
 
 def _get_payout_records(seller: str = "") -> list[dict]:
@@ -559,7 +570,7 @@ def get_commissions_dashboard(
     bcv_rate = float(fx.get("bcv_rate") or 0.0)
     bs_rate = bcv_rate or float(fx.get("adjusted_rate") or 0.0)
 
-    settled_dns = _get_settled_delivery_note_names()
+    settled_dns = _get_settled_delivery_note_keys()
     all_payouts = _get_payout_records(seller=(seller or "").strip())
     open_advances = [
         p for p in all_payouts
@@ -577,6 +588,7 @@ def get_commissions_dashboard(
         include_prior_unsettled=include_prior,
         fallback_bs_rate=bs_rate,
         bcv_rate=bs_rate,
+        seller_filter=(seller or "").strip(),
     )
 
     active_month = (month or str(today())[:7]).strip()[:7]
@@ -698,10 +710,10 @@ def create_commission_payout(
     if not dn_names:
         frappe.throw("Debes seleccionar al menos una Nota de Entrega cobrada para liquidar.")
 
-    already_settled = _get_settled_delivery_note_names()
-    dup = [n for n in dn_names if n in already_settled]
+    already_settled = _get_settled_delivery_note_keys()
+    dup = [n for n in dn_names if (n, clean_seller.lower()) in already_settled]
     if dup:
-        frappe.throw(f"Estas notas ya fueron liquidadas en otro pago de comisión: {', '.join(dup)}")
+        frappe.throw(f"Estas notas ya fueron liquidadas a {clean_seller} en otro pago de comisión: {', '.join(dup)}")
 
     dn_data = _get_delivery_notes(status="", seller=clean_seller, include_items=False)
     fx = _get_exchange_rate_snapshot()
@@ -721,6 +733,7 @@ def create_commission_payout(
         include_prior_unsettled=True,
         fallback_bs_rate=bs_rate,
         bcv_rate=bs_rate,
+        seller_filter=clean_seller,
     )
     seller_bucket = next(
         (b for b in classified["payable_by_seller"] if b["seller_user"].lower() == clean_seller.lower()),

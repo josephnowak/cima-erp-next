@@ -186,6 +186,7 @@
   "name": "Delivery Note-ve_ne_section"
  },
  {
+  "allow_on_submit": 1,
   "doctype": "Custom Field",
   "dt": "Delivery Note",
   "fieldname": "ve_vendedor_usuario",
@@ -198,6 +199,7 @@
   "read_only": 1
  },
  {
+  "allow_on_submit": 1,
   "doctype": "Custom Field",
   "dt": "Delivery Note",
   "fieldname": "ve_vendedor_nombre",
@@ -209,12 +211,50 @@
   "read_only": 1
  },
  {
+  "allow_on_submit": 1,
+  "doctype": "Custom Field",
+  "dt": "Delivery Note",
+  "fieldname": "ve_co_vendedor_usuario",
+  "fieldtype": "Link",
+  "insert_after": "ve_vendedor_nombre",
+  "label": "Usuario Co-Vendedor (Compartida)",
+  "module": "Cima VE",
+  "name": "Delivery Note-ve_co_vendedor_usuario",
+  "options": "User",
+  "read_only": 1
+ },
+ {
+  "allow_on_submit": 1,
+  "doctype": "Custom Field",
+  "dt": "Delivery Note",
+  "fieldname": "ve_co_vendedor_nombre",
+  "fieldtype": "Data",
+  "insert_after": "ve_co_vendedor_usuario",
+  "label": "Nombre Co-Vendedor",
+  "module": "Cima VE",
+  "name": "Delivery Note-ve_co_vendedor_nombre",
+  "read_only": 1
+ },
+ {
+  "allow_on_submit": 1,
+  "default": "100",
+  "doctype": "Custom Field",
+  "dt": "Delivery Note",
+  "fieldname": "ve_vendedor_pct",
+  "fieldtype": "Float",
+  "insert_after": "ve_co_vendedor_nombre",
+  "label": "% Vendedor Principal",
+  "module": "Cima VE",
+  "name": "Delivery Note-ve_vendedor_pct",
+  "read_only": 1
+ },
+ {
   "default": "Pendiente",
   "doctype": "Custom Field",
   "dt": "Delivery Note",
   "fieldname": "ve_ne_estado",
   "fieldtype": "Select",
-  "insert_after": "ve_vendedor_nombre",
+  "insert_after": "ve_vendedor_pct",
   "label": "Estado Nota de Entrega",
   "module": "Cima VE",
   "name": "Delivery Note-ve_ne_estado",

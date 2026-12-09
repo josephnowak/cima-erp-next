@@ -273,6 +273,50 @@ def _resolve_effective_seller(
     return target_user, seller_name, resolved_sp
 
 
+def _resolve_co_seller(
+    co_seller_user: str = "",
+    primary_seller_user: str = "",
+    primary_seller_pct: float | str | None = 50.0,
+) -> tuple[str, str, str, float]:
+    """Resuelve un segundo vendedor opcional para ventas compartidas:
+    Devuelve (co_seller_user, co_seller_fullname, co_sales_person, primary_pct).
+    Si co_seller_user está vacío, devuelve ("", "", "", 100.0).
+    """
+    import frappe
+
+    req_co = (co_seller_user or "").strip()
+    if not req_co:
+        return "", "", "", 100.0
+
+    prim = (primary_seller_user or "").strip()
+    if prim and req_co.lower() == prim.lower():
+        frappe.throw("El segundo vendedor no puede ser el mismo que el vendedor principal.")
+
+    user_row = frappe.db.get_value(
+        "User",
+        req_co,
+        ["name", "enabled", "full_name"],
+        as_dict=True,
+    )
+    if not user_row or not int(user_row.get("enabled") or 0):
+        frappe.throw(f"El segundo vendedor seleccionado ({req_co}) no existe o está deshabilitado.")
+    if _is_shared_pos_user(user_row["name"]):
+        frappe.throw("No puedes asignar la cuenta compartida de la tablet como segundo vendedor.")
+
+    try:
+        pct = float(primary_seller_pct) if primary_seller_pct not in (None, "") else 50.0
+    except (TypeError, ValueError):
+        pct = 50.0
+    if pct < 1.0 or pct > 99.0:
+        frappe.throw("El porcentaje del vendedor principal en una venta compartida debe estar entre 1% y 99%.")
+    pct = round(pct, 2)
+
+    co_user = user_row["name"]
+    co_name = (user_row.get("full_name") or "").strip() or frappe.utils.get_fullname(co_user) or co_user
+    co_sp = _resolve_sales_person_for_user(co_user)
+    return co_user, co_name, co_sp, pct
+
+
 @whitelist()
 def get_seller_bootstrap() -> dict:
     """Devuelve configuración inicial para la interfaz simplificada de vendedores."""
@@ -326,6 +370,7 @@ def get_seller_bootstrap() -> dict:
         if can_select_seller
         else []
     )
+    co_seller_options = _get_selectable_sellers(current_user, sales_persons, exclude_current=is_shared_pos)
 
     sales_channels: list[str] = []
     si_meta = frappe.get_meta("Sales Invoice")
@@ -378,6 +423,7 @@ def get_seller_bootstrap() -> dict:
         "can_select_seller": can_select_seller,
         "require_seller_selection": is_shared_pos,
         "seller_options": seller_options,
+        "co_seller_options": co_seller_options,
         "default_price_list": preferred_pl,
         "price_lists": price_lists,
         "warehouses": warehouses,
@@ -585,6 +631,8 @@ def _apply_required_sales_metadata(
     sales_channel: str = "",
     sales_person: str = "",
     seller_user: str = "",
+    co_sales_person: str = "",
+    primary_seller_pct: float = 100.0,
 ) -> None:
     """Completa campos personalizados/obligatorios (canal_venta, tipo_pedido, sales_team) si existen."""
     import frappe
@@ -613,7 +661,13 @@ def _apply_required_sales_metadata(
             or (getattr(frappe.session, "user", None) or "").strip()
         )
         chosen_sp = _resolve_sales_person_for_user(effective_user, sales_person=sales_person)
-        if chosen_sp:
+        co_sp = (co_sales_person or "").strip()
+        if chosen_sp and co_sp and co_sp.lower() != chosen_sp.lower() and 0.0 < float(primary_seller_pct or 0.0) < 100.0:
+            p1 = round(float(primary_seller_pct), 2)
+            p2 = round(100.0 - p1, 2)
+            doc.append("sales_team", {"sales_person": chosen_sp, "allocated_percentage": p1})
+            doc.append("sales_team", {"sales_person": co_sp, "allocated_percentage": p2})
+        elif chosen_sp:
             doc.append("sales_team", {"sales_person": chosen_sp, "allocated_percentage": 100})
 
 

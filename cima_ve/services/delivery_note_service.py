@@ -532,8 +532,80 @@ def compute_note_commission_currency_split(note: dict, fallback_bs_rate: float =
     }
 
 
+def get_note_seller_shares(note: dict) -> list[dict]:
+    """Devuelve 1 (100%) o 2 (venta compartida) participaciones de vendedores para una Nota de Entrega."""
+    primary_user = str(
+        note.get("seller_user") or note.get("ve_vendedor_usuario") or note.get("owner") or "Sin vendedor"
+    ).strip()
+    primary_name = str(
+        note.get("seller_name") or note.get("ve_vendedor_nombre") or primary_user
+    ).strip()
+    co_user = str(
+        note.get("co_seller_user") or note.get("ve_co_vendedor_usuario") or ""
+    ).strip()
+    co_name = str(
+        note.get("co_seller_name") or note.get("ve_co_vendedor_nombre") or co_user
+    ).strip()
+
+    if not co_user or co_user.lower() == primary_user.lower():
+        return [
+            {
+                "seller_user": primary_user,
+                "seller_name": primary_name,
+                "share_pct": 100.0,
+                "is_shared": False,
+                "partner_user": "",
+                "partner_name": "",
+            }
+        ]
+
+    raw_pct = note.get("seller_share_pct") if note.get("seller_share_pct") is not None else note.get("ve_vendedor_pct")
+    try:
+        primary_pct = float(raw_pct) if raw_pct not in (None, "") else 50.0
+    except (TypeError, ValueError):
+        primary_pct = 50.0
+    if primary_pct <= 0.0 or primary_pct >= 100.0:
+        primary_pct = 50.0
+    primary_pct = round(min(max(primary_pct, 1.0), 99.0), 2)
+    co_pct = round(100.0 - primary_pct, 2)
+
+    return [
+        {
+            "seller_user": primary_user,
+            "seller_name": primary_name,
+            "share_pct": primary_pct,
+            "is_shared": True,
+            "partner_user": co_user,
+            "partner_name": co_name,
+        },
+        {
+            "seller_user": co_user,
+            "seller_name": co_name,
+            "share_pct": co_pct,
+            "is_shared": True,
+            "partner_user": primary_user,
+            "partner_name": primary_name,
+        },
+    ]
+
+
+def allocate_amount_by_shares(total: float, shares: list[dict]) -> list[float]:
+    """Reparte un monto exactamente a 2 decimales según los porcentajes de participación sin perder centavos."""
+    clean_total = round(float(total or 0.0), 2)
+    if not shares:
+        return []
+    if len(shares) == 1:
+        return [clean_total]
+    parts = [round(clean_total * (float(s.get("share_pct") or 0.0) / 100.0), 2) for s in shares]
+    diff = round(clean_total - sum(parts), 2)
+    if abs(diff) >= 0.01:
+        parts[0] = round(parts[0] + diff, 2)
+    return parts
+
+
 def summarize_seller_commissions(notes: list[dict], current_bs_rate: float = 0.0) -> list[dict]:
-    """Agrupa las notas activas (no canceladas) por vendedor para calcular el pago de comisiones en $ y Bs."""
+    """Agrupa las notas activas (no canceladas) por vendedor para calcular el pago de comisiones en $ y Bs.
+    Soporta ventas compartidas entre 2 vendedores repartiendo montos y comisiones exactamente según %."""
     buckets: dict[str, dict] = {}
     for n in notes or []:
         if (
@@ -547,43 +619,59 @@ def summarize_seller_commissions(notes: list[dict], current_bs_rate: float = 0.0
             )
         ):
             continue
-        seller_user = str(n.get("seller_user") or n.get("ve_vendedor_usuario") or n.get("owner") or "Sin vendedor").strip()
-        seller_name = str(n.get("seller_name") or n.get("ve_vendedor_nombre") or seller_user).strip()
-        b = buckets.setdefault(
-            seller_user,
-            {
-                "seller_user": seller_user,
-                "seller_name": seller_name,
-                "notes_count": 0,
-                "paid_notes_count": 0,
-                "pending_notes_count": 0,
-                "sales_total": 0.0,
-                "cost_total": 0.0,
-                "margin_total": 0.0,
-                "commission_total": 0.0,
-                "paid_commission": 0.0,
-                "pending_commission": 0.0,
-                "commission_usd": 0.0,
-                "commission_bs_usd_equiv": 0.0,
-                "commission_bs": 0.0,
-            },
-        )
+        shares = get_note_seller_shares(n)
         comm = round(float(n.get("commission_amount") or 0.0), 2)
         split = compute_note_commission_currency_split(n, fallback_bs_rate=current_bs_rate)
-        b["notes_count"] += 1
-        b["sales_total"] += float(n.get("net_total") or n.get("amount") or 0.0)
-        b["cost_total"] += float(n.get("cost_total") or 0.0)
-        b["margin_total"] += float(n.get("margin_amount") or 0.0)
-        b["commission_total"] += comm
-        b["commission_usd"] += split["commission_usd"]
-        b["commission_bs_usd_equiv"] += split["commission_bs_usd_equiv"]
-        b["commission_bs"] += split["commission_bs"]
-        if n.get("ve_ne_estado") == "Pagada":
-            b["paid_notes_count"] += 1
-            b["paid_commission"] += comm
-        else:
-            b["pending_notes_count"] += 1
-            b["pending_commission"] += split["commission_pending_usd"] if split["commission_pending_usd"] > 0 else comm
+        sale_val = float(n.get("net_total") or n.get("amount") or 0.0)
+        cost_val = float(n.get("cost_total") or 0.0)
+        margin_val = float(n.get("margin_amount") or 0.0)
+        pending_val = split["commission_pending_usd"] if split["commission_pending_usd"] > 0 else comm
+
+        sales_parts = allocate_amount_by_shares(sale_val, shares)
+        cost_parts = allocate_amount_by_shares(cost_val, shares)
+        margin_parts = allocate_amount_by_shares(margin_val, shares)
+        comm_parts = allocate_amount_by_shares(comm, shares)
+        comm_usd_parts = allocate_amount_by_shares(split["commission_usd"], shares)
+        comm_bs_eq_parts = allocate_amount_by_shares(split["commission_bs_usd_equiv"], shares)
+        comm_bs_parts = allocate_amount_by_shares(split["commission_bs"], shares)
+        pending_parts = allocate_amount_by_shares(pending_val, shares)
+
+        for idx, sh in enumerate(shares):
+            seller_user = sh["seller_user"]
+            seller_name = sh["seller_name"]
+            b = buckets.setdefault(
+                seller_user,
+                {
+                    "seller_user": seller_user,
+                    "seller_name": seller_name,
+                    "notes_count": 0,
+                    "paid_notes_count": 0,
+                    "pending_notes_count": 0,
+                    "sales_total": 0.0,
+                    "cost_total": 0.0,
+                    "margin_total": 0.0,
+                    "commission_total": 0.0,
+                    "paid_commission": 0.0,
+                    "pending_commission": 0.0,
+                    "commission_usd": 0.0,
+                    "commission_bs_usd_equiv": 0.0,
+                    "commission_bs": 0.0,
+                },
+            )
+            b["notes_count"] += 1
+            b["sales_total"] += sales_parts[idx]
+            b["cost_total"] += cost_parts[idx]
+            b["margin_total"] += margin_parts[idx]
+            b["commission_total"] += comm_parts[idx]
+            b["commission_usd"] += comm_usd_parts[idx]
+            b["commission_bs_usd_equiv"] += comm_bs_eq_parts[idx]
+            b["commission_bs"] += comm_bs_parts[idx]
+            if n.get("ve_ne_estado") == "Pagada":
+                b["paid_notes_count"] += 1
+                b["paid_commission"] += comm_parts[idx]
+            else:
+                b["pending_notes_count"] += 1
+                b["pending_commission"] += pending_parts[idx]
 
     result: list[dict] = []
     for b in buckets.values():
@@ -693,6 +781,19 @@ def summarize_delivery_notes(notes: list[dict], reference_date: date | str | Non
         item["paid_amount"] = paid_amount
         item["remaining_amount"] = remaining_amount
         item["payment_history"] = history
+        shares = get_note_seller_shares(row)
+        item["is_shared_sale"] = len(shares) > 1
+        item["seller_share_pct"] = shares[0]["share_pct"]
+        item["co_seller_user"] = shares[1]["seller_user"] if len(shares) > 1 else ""
+        item["co_seller_name"] = shares[1]["seller_name"] if len(shares) > 1 else ""
+        item["co_seller_share_pct"] = shares[1]["share_pct"] if len(shares) > 1 else 0.0
+        item["seller_shares"] = shares
+        if len(shares) > 1:
+            p1 = int(shares[0]["share_pct"]) if float(shares[0]["share_pct"]).is_integer() else shares[0]["share_pct"]
+            p2 = int(shares[1]["share_pct"]) if float(shares[1]["share_pct"]).is_integer() else shares[1]["share_pct"]
+            item["seller_display"] = f"{shares[0]['seller_name']} ({p1}%) + {shares[1]['seller_name']} ({p2}%)"
+        else:
+            item["seller_display"] = shares[0]["seller_name"]
         auto_disc_pct = round(float(row.get("ve_ne_descuento_auto_pct") or 0.0), 2)
         auto_disc_amt = round(float(row.get("ve_ne_descuento_auto_monto") or 0.0), 2)
         manual_disc_pct = round(float(row.get("ve_ne_descuento_manual_pct") or 0.0), 2)

@@ -270,6 +270,9 @@ class CimaComisionesPage {
 					? (n.client_proof_url ? `<a href="${frappe.utils.escape_html(n.client_proof_url)}" data-cima-capture-url="${frappe.utils.escape_html(n.client_proof_url)}" data-cima-title="Capture cliente — ${frappe.utils.escape_html(n.delivery_note)}">📎 Ver capture</a>` : `<span class="cima-com-badge-ok">Efectivo / OK</span>`)
 					: `<span class="cima-com-badge-warn">⚠️ Sin capture</span>`;
 				const priorTag = n.is_prior_unsettled ? ` <span class="label label-default" style="font-size:10px;">Semana ant.</span>` : "";
+				const sharedTag = n.is_shared_sale
+					? ` <span class="label" style="background:#ede9fe;color:#5b21b6;border:1px solid #ddd6fe;font-size:10px;" title="Venta compartida con ${frappe.utils.escape_html(n.partner_seller_name || "")}">🤝 ${Number(n.share_pct || 50)}% con ${frappe.utils.escape_html(n.partner_seller_name || "")}</span>`
+					: "";
 				const usdPart = Number(n.commission_usd_part || 0);
 				const bcvPart = Number(n.commission_bs_usd_equiv || 0);
 				const bcvBs = Number(n.commission_bs_bcv_amount || n.commission_bs_amount || 0);
@@ -281,7 +284,7 @@ class CimaComisionesPage {
 					: "";
 				return `
 					<tr>
-						<td><strong>${frappe.utils.escape_html(n.delivery_note)}</strong>${priorTag}</td>
+						<td><strong>${frappe.utils.escape_html(n.delivery_note)}</strong>${priorTag}${sharedTag}</td>
 						<td>${frappe.utils.escape_html(n.customer_name)}</td>
 						<td>${frappe.utils.escape_html(n.paid_date || n.posting_date)}<div class="small text-muted">Emisión: ${frappe.utils.escape_html(n.posting_date || "")}</div></td>
 						<td>${frappe.utils.escape_html(n.commission_option || "")}<div class="small text-muted">${frappe.utils.escape_html(n.payment_method || "")}</div></td>
@@ -341,9 +344,13 @@ class CimaComisionesPage {
 		}
 		box.html(list.map((fb) => {
 			const ceiling = Number(fb.partial_advance_ceiling_usd || 0);
-			const rows = (fb.notes || []).map((n) => `
+			const rows = (fb.notes || []).map((n) => {
+				const sharedTag = n.is_shared_sale
+					? ` <span class="label" style="background:#ede9fe;color:#5b21b6;border:1px solid #ddd6fe;font-size:10px;">🤝 ${Number(n.share_pct || 50)}% con ${frappe.utils.escape_html(n.partner_seller_name || "")}</span>`
+					: "";
+				return `
 				<tr>
-					<td><strong>${frappe.utils.escape_html(n.delivery_note)}</strong></td>
+					<td><strong>${frappe.utils.escape_html(n.delivery_note)}</strong>${sharedTag}</td>
 					<td>${frappe.utils.escape_html(n.customer_name)}</td>
 					<td>${frappe.utils.escape_html(n.posting_date || "")}</td>
 					<td><span class="label ${n.estado === "Pago Parcial" ? "label-info" : "label-warning"}">${frappe.utils.escape_html(n.estado)}</span></td>
@@ -351,7 +358,8 @@ class CimaComisionesPage {
 					<td class="text-right text-danger">$${Number(n.client_remaining_usd || 0).toFixed(2)}</td>
 					<td class="text-right"><strong>$${Number(n.commission_usd_total || 0).toFixed(2)}</strong>${Number(n.proportional_partial_commission_usd || 0) > 0 ? `<div class="small text-primary">Prop. abonado: $${Number(n.proportional_partial_commission_usd).toFixed(2)}</div>` : ""}</td>
 				</tr>
-			`).join("");
+			`;
+			}).join("");
 			return `
 				<div class="cima-com-card" style="border-left:4px solid #d97706;">
 					<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
