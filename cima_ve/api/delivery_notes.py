@@ -225,6 +225,8 @@ def _generate_delivery_note_pdf_bytes_for_doc(
                 "item_code": r.item_code,
                 "item_name": getattr(r, "item_name", None) or r.item_code,
                 "qty": float(getattr(r, "qty", 0) or 0),
+                "price_list_rate": float(getattr(r, "price_list_rate", 0) or 0),
+                "discount_percentage": float(getattr(r, "discount_percentage", 0) or 0),
                 "rate": float(getattr(r, "rate", 0) or 0),
                 "amount": float(getattr(r, "amount", 0) or 0),
             }

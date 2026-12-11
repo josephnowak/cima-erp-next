@@ -1390,6 +1390,7 @@ def build_delivery_note_document_html(
     total_paid = 0.0
     total_pending = 0.0
     total_discount = 0.0
+    total_item_savings = 0.0
     item_rows: list[str] = []
 
     for n in notes:
@@ -1405,14 +1406,29 @@ def build_delivery_note_document_html(
         for it in (n.get("items") or []):
             qty = float(it.get("qty") or 0)
             rate = float(it.get("rate") or 0)
+            list_rate = float(it.get("price_list_rate") or 0)
+            disc_pct = float(it.get("discount_percentage") or 0)
             amt = round(float(it.get("amount") if it.get("amount") is not None else qty * rate), 2)
+            has_line_disc = list_rate > rate + 0.005
+            if has_line_disc:
+                if estado != "Cancelada":
+                    total_item_savings += round((list_rate - rate) * qty, 2)
+                pct_val = disc_pct if disc_pct > 0 else round(((list_rate - rate) / list_rate) * 100.0, 1)
+                pct_txt = f"-{pct_val:g}%"
+                rate_cell = (
+                    f"<del style='color:#94a3b8;font-size:11px;'>${list_rate:.2f}</del><br>"
+                    f"<strong>${rate:.2f}</strong> "
+                    f"<span style='background:#fef3c7;color:#92400e;font-size:10px;padding:1px 4px;border-radius:4px;font-weight:700;'>{pct_txt}</span>"
+                )
+            else:
+                rate_cell = f"${rate:.2f}"
             item_rows.append(
                 f"<tr>"
                 f"<td>{note_name}<br><small style='color:#64748b;'>{note_date} · Vence: {due_date}</small></td>"
                 f"<td>{html.escape(str(it.get('item_code') or ''))}</td>"
                 f"<td>{html.escape(str(it.get('item_name') or it.get('item_code') or ''))}</td>"
                 f"<td style='text-align:right;'>{qty:g}</td>"
-                f"<td style='text-align:right;'>${rate:.2f}</td>"
+                f"<td style='text-align:right;'>{rate_cell}</td>"
                 f"<td style='text-align:right;'><strong>${amt:.2f}</strong></td>"
                 f"</tr>"
             )
@@ -1420,6 +1436,7 @@ def build_delivery_note_document_html(
     total_amount = round(total_amount, 2)
     total_paid = round(total_paid, 2)
     total_pending = round(total_pending, 2)
+    total_savings_all = round(total_item_savings + total_discount, 2)
     rate_val = float(bs_rate or 0.0)
     pending_bs = round(total_pending * rate_val, 2) if rate_val > 0 else 0.0
     total_bs = round(total_amount * rate_val, 2) if rate_val > 0 else 0.0
@@ -1537,8 +1554,8 @@ def build_delivery_note_document_html(
     </div>
 
     <div class="doc-totals">
+      {f'<div class="doc-total-row" style="color:#b45309;"><span>Ahorro / Descuentos:</span><strong>-${total_savings_all:,.2f}</strong></div>' if total_savings_all > 0.005 else ''}
       <div class="doc-total-row"><span>Total Notas:</span><strong>${total_amount:,.2f}{f' (Bs. {total_bs:,.2f})' if total_bs > 0 else ''}</strong></div>
-      {f'<div class="doc-total-row"><span>Descuentos:</span><span>-${total_discount:,.2f}</span></div>' if total_discount > 0 else ''}
       <div class="doc-total-row"><span>Total Pagado:</span><span>${total_paid:,.2f}</span></div>
       <div class="doc-total-row doc-total-grand"><span>Saldo Pendiente:</span><span>${total_pending:,.2f}{f' (Bs. {pending_bs:,.2f})' if pending_bs > 0 else ''}</span></div>
     </div>

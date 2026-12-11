@@ -320,6 +320,8 @@ def get_quotation_document(quotation: str) -> dict:
             "item_code": it.item_code,
             "item_name": it.item_name or it.item_code,
             "qty": float(it.qty or 0),
+            "price_list_rate": float(getattr(it, "price_list_rate", 0) or 0),
+            "discount_percentage": float(getattr(it, "discount_percentage", 0) or 0),
             "rate": float(it.rate or 0),
             "amount": float(it.amount or 0),
         }

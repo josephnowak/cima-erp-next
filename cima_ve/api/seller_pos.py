@@ -778,6 +778,13 @@ def preview_cart_pricing(
             price_list_rate = float(details.get("price_list_rate") or rate)
             disc_pct = float(details.get("discount_percentage") or 0)
             disc_amt = float(details.get("discount_amount") or 0)
+            if rate <= 0 and price_list_rate > 0:
+                if disc_amt > 0:
+                    rate = round(max(price_list_rate - disc_amt, 0.0), 4)
+                elif disc_pct > 0:
+                    rate = round(max(price_list_rate * (1.0 - disc_pct / 100.0), 0.0), 4)
+                else:
+                    rate = price_list_rate
             is_custom = row.item_code in custom_price_map
             if is_custom:
                 bd = compute_custom_price_breakdown(price_list_rate, custom_price_map[row.item_code])

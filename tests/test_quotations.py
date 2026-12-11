@@ -61,6 +61,66 @@ class QuotationServiceTests(unittest.TestCase):
         self.assertIn("Bs.", html)
         self.assertIn("Mayor", html)
 
+    def test_pdfs_render_crossed_out_list_price_and_50pct_badge(self):
+        from cima_ve.services.delivery_note_service import build_delivery_note_document_html
+
+        q_html = build_quotation_document_html(
+            quotation_name="SAL-QTN-2026-00002",
+            customer_info={"customer_name": "Cliente Promo"},
+            items=[
+                {
+                    "item_code": "CON-ARO18",
+                    "item_name": "Aro de Luz 18 - RGB",
+                    "qty": 1,
+                    "price_list_rate": 80.0,
+                    "discount_percentage": 50.0,
+                    "rate": 40.0,
+                    "amount": 40.0,
+                },
+            ],
+            transaction_date="2026-12-11",
+            valid_till="2026-12-18",
+            subtotal_usd=40.0,
+            discount_amount_usd=10.0,
+            discount_pct=25.0,
+            grand_total_usd=30.0,
+            price_list="Promo Diciembre 50% (Cashea)",
+        )
+        self.assertIn("$80.00</del>", q_html)
+        self.assertIn("<strong>$40.00</strong>", q_html)
+        self.assertIn("-50%", q_html)
+        self.assertIn("Ahorro promo en productos", q_html)
+
+        dn_html = build_delivery_note_document_html(
+            customer_info={"customer_name": "Cliente Promo"},
+            notes=[
+                {
+                    "name": "MAT-DN-2026-00500",
+                    "posting_date": "2026-12-11",
+                    "ve_ne_estado": "Pendiente",
+                    "total_to_pay": 30.0,
+                    "paid_amount": 0.0,
+                    "remaining_amount": 30.0,
+                    "discount_amount": 10.0,
+                    "items": [
+                        {
+                            "item_code": "CON-ARO18",
+                            "item_name": "Aro de Luz 18 - RGB",
+                            "qty": 1,
+                            "price_list_rate": 80.0,
+                            "discount_percentage": 50.0,
+                            "rate": 40.0,
+                            "amount": 40.0,
+                        }
+                    ],
+                }
+            ],
+        )
+        self.assertIn("$80.00</del>", dn_html)
+        self.assertIn("<strong>$40.00</strong>", dn_html)
+        self.assertIn("-50%", dn_html)
+        self.assertIn("-$50.00", dn_html)
+
 
 class _FakeMeta:
     def has_field(self, _name):

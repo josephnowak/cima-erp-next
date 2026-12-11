@@ -63,28 +63,50 @@ def build_quotation_document_html(
     tot_bs = round(tot_val * rate_val, 2) if rate_val > 0 else 0.0
 
     rows_html = []
+    item_savings_total = 0.0
     for idx, it in enumerate(items or [], start=1):
         code = esc(str(it.get("item_code") or ""))
         name = esc(str(it.get("item_name") or code))
         qty = float(it.get("qty") or 0.0)
         rate = float(it.get("rate") or 0.0)
+        list_rate = float(it.get("price_list_rate") or 0.0)
+        disc_pct_item = float(it.get("discount_percentage") or 0.0)
         amt = float(it.get("amount") or (qty * rate))
+        if list_rate > rate + 0.005:
+            item_savings_total += round((list_rate - rate) * qty, 2)
+            pct_val = disc_pct_item if disc_pct_item > 0 else round(((list_rate - rate) / list_rate) * 100.0, 1)
+            rate_cell = (
+                f"<del style='color:#94a3b8;font-size:11px;'>${list_rate:,.2f}</del><br>"
+                f"<strong>${rate:,.2f}</strong> "
+                f"<span style='background:#fef3c7;color:#92400e;font-size:10px;padding:1px 4px;border-radius:4px;font-weight:700;'>-{pct_val:g}%</span>"
+            )
+        else:
+            rate_cell = f"${rate:,.2f}"
         rows_html.append(
             f"<tr>"
             f"<td style='text-align:center;'>{idx}</td>"
             f"<td><code>{code}</code></td>"
             f"<td>{name}</td>"
             f"<td style='text-align:right;'>{qty:g}</td>"
-            f"<td style='text-align:right;'>${rate:,.2f}</td>"
+            f"<td style='text-align:right;'>{rate_cell}</td>"
             f"<td style='text-align:right;font-weight:700;'>${amt:,.2f}</td>"
             f"</tr>"
         )
 
-    disc_row = (
-        f"<div class='tot-row'><span>Descuento{f' ({disc_pct_val:g}%)' if disc_pct_val > 0 else ''}:</span>"
-        f"<span style='color:#b45309;font-weight:700;'>-${disc_val:,.2f}</span></div>"
-        if disc_val > 0.005
+    item_savings_row = (
+        f"<div class='tot-row'><span>Ahorro promo en productos:</span>"
+        f"<span style='color:#b45309;font-weight:700;'>-${item_savings_total:,.2f}</span></div>"
+        if item_savings_total > 0.005
         else ""
+    )
+    disc_row = (
+        item_savings_row
+        + (
+            f"<div class='tot-row'><span>Descuento adicional{f' ({disc_pct_val:g}%)' if disc_pct_val > 0 else ''}:</span>"
+            f"<span style='color:#b45309;font-weight:700;'>-${disc_val:,.2f}</span></div>"
+            if disc_val > 0.005
+            else ""
+        )
     )
     bs_row = (
         f"<div class='tot-row' style='color:#1d4ed8;'><span>Equivalente aprox. en Bs (Tasa {rate_val:,.2f}):</span>"
