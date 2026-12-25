@@ -498,35 +498,74 @@ def search_inventory_and_prices(
     return rows
 
 
+def _attach_customer_phones(rows: list[dict]) -> list[dict]:
+    """Completa mobile_no desde el Contacto vinculado cuando el campo en Customer está vacío."""
+    import frappe
+
+    if not rows:
+        return rows
+    missing = [r["name"] for r in rows if r.get("name") and not (r.get("mobile_no") or "").strip()]
+    if not missing:
+        return rows
+    try:
+        contact_rows = frappe.db.sql(
+            """
+            SELECT dl.link_name AS customer,
+                   COALESCE(NULLIF(c.mobile_no, ''), NULLIF(c.phone, ''), '') AS phone
+            FROM `tabDynamic Link` dl
+            INNER JOIN `tabContact` c ON c.name = dl.parent
+            WHERE dl.link_doctype = 'Customer'
+              AND dl.parenttype = 'Contact'
+              AND dl.link_name IN %(customers)s
+            """,
+            {"customers": tuple(missing)},
+            as_dict=True,
+        ) or []
+        phone_by_cust: dict[str, str] = {}
+        for cr in contact_rows:
+            cust = cr.get("customer")
+            ph = (cr.get("phone") or "").strip()
+            if cust and ph and cust not in phone_by_cust:
+                phone_by_cust[cust] = ph
+        for r in rows:
+            if not (r.get("mobile_no") or "").strip():
+                r["mobile_no"] = phone_by_cust.get(r["name"], "")
+    except Exception:
+        pass
+    return rows
+
+
 @whitelist()
 def search_customers(query: str = "", limit: int = 20) -> list[dict]:
-    """Busca clientes por nombre, código, correo o RIF/Cédula."""
+    """Busca clientes por nombre, código, correo, teléfono o RIF/Cédula."""
     import frappe
 
     q = (query or "").strip()
     limit = min(max(int(limit or 20), 1), 50)
     if not q:
-        return frappe.get_all(
+        rows = frappe.get_all(
             "Customer",
             filters={"disabled": 0},
-            fields=["name", "customer_name", "tax_id", "ve_rif_cedula", "email_id"],
+            fields=["name", "customer_name", "tax_id", "ve_rif_cedula", "email_id", "mobile_no"],
             order_by="modified desc",
             limit_page_length=limit,
         )
+        return _attach_customer_phones(rows)
 
     exact_name = frappe.db.exists("Customer", q)
     if exact_name:
-        return frappe.get_list(
+        rows = frappe.get_list(
             "Customer",
             filters={"name": exact_name},
-            fields=["name", "customer_name", "tax_id", "ve_rif_cedula", "email_id"],
+            fields=["name", "customer_name", "tax_id", "ve_rif_cedula", "email_id", "mobile_no"],
             limit_page_length=1,
         )
+        return _attach_customer_phones(rows)
 
     like = f"%{q}%"
-    return frappe.db.sql(
+    rows = frappe.db.sql(
         """
-        SELECT name, customer_name, tax_id, ve_rif_cedula, email_id
+        SELECT name, customer_name, tax_id, ve_rif_cedula, email_id, mobile_no
         FROM `tabCustomer`
         WHERE disabled = 0
           AND (
@@ -535,6 +574,7 @@ def search_customers(query: str = "", limit: int = 20) -> list[dict]:
               OR COALESCE(tax_id, '') LIKE %(q)s
               OR COALESCE(ve_rif_cedula, '') LIKE %(q)s
               OR COALESCE(email_id, '') LIKE %(q)s
+              OR COALESCE(mobile_no, '') LIKE %(q)s
           )
         ORDER BY customer_name ASC
         LIMIT %(limit)s
@@ -542,6 +582,7 @@ def search_customers(query: str = "", limit: int = 20) -> list[dict]:
         {"q": like, "limit": limit},
         as_dict=True,
     )
+    return _attach_customer_phones(rows)
 
 
 @whitelist()
@@ -550,19 +591,28 @@ def quick_create_customer(
     rif_cedula: str,
     taxpayer_type: str = "No Contribuyente",
     email: str = "",
+    mobile_no: str = "",
+    phone: str = "",
 ) -> dict:
-    """Crea un cliente rápido desde la pantalla de facturación (con correo obligatorio)."""
+    """Crea un cliente rápido desde la pantalla de facturación (con correo y teléfono WhatsApp obligatorios)."""
+    import re
     import frappe
+    from cima_ve.services.credit_reminders_service import normalize_whatsapp_phone
 
     name_clean = (customer_name or "").strip()
     rif_clean = (rif_cedula or "").strip().upper()
     email_clean = (email or "").strip().lower()
+    phone_raw = (mobile_no or phone or "").strip()
+    phone_clean = normalize_whatsapp_phone(phone_raw) if phone_raw else ""
+    phone_digits = re.sub(r"\D+", "", phone_clean)
     if not name_clean:
         frappe.throw("El nombre o razón social del cliente es obligatorio.")
     if not rif_clean:
         frappe.throw("La Cédula o RIF del cliente es obligatoria.")
     if not email_clean or "@" not in email_clean or "." not in email_clean.split("@")[-1]:
         frappe.throw("El correo electrónico del cliente es obligatorio y debe ser válido.")
+    if not phone_clean or len(phone_digits) < 10:
+        frappe.throw("El teléfono WhatsApp del cliente es obligatorio y debe ser válido (ej: 04141234567 o +584141234567).")
 
     doc = frappe.get_doc(
         {
@@ -573,6 +623,7 @@ def quick_create_customer(
             "ve_rif_cedula": rif_clean,
             "ve_taxpayer_type": taxpayer_type or "No Contribuyente",
             "email_id": email_clean,
+            "mobile_no": phone_clean,
         }
     )
     doc.insert()
@@ -582,6 +633,7 @@ def quick_create_customer(
                 "doctype": "Contact",
                 "first_name": name_clean[:140],
                 "email_ids": [{"email_id": email_clean, "is_primary": 1}],
+                "phone_nos": [{"phone": phone_clean, "is_primary_mobile_no": 1}],
                 "links": [{"link_doctype": "Customer", "link_name": doc.name}],
             }
         )
@@ -595,6 +647,7 @@ def quick_create_customer(
         "customer_name": doc.customer_name,
         "ve_rif_cedula": doc.ve_rif_cedula,
         "email_id": email_clean,
+        "mobile_no": phone_clean,
     }
 
 

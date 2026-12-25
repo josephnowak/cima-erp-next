@@ -376,14 +376,16 @@ def get_quick_quotations(status: str = "", search: str = "") -> dict:
 
     cust_ids = sorted({r["customer"] for r in rows if r.get("customer")})
     email_by_cust: dict[str, str] = {}
+    phone_by_cust: dict[str, str] = {}
     if cust_ids:
         for c in frappe.get_all(
             "Customer",
             filters={"name": ["in", cust_ids]},
-            fields=["name", "email_id"],
+            fields=["name", "email_id", "mobile_no"],
             limit_page_length=500,
         ) or []:
             email_by_cust[c["name"]] = (c.get("email_id") or "").strip()
+            phone_by_cust[c["name"]] = (c.get("mobile_no") or "").strip()
 
     result = []
     for r in rows:
@@ -403,6 +405,7 @@ def get_quick_quotations(status: str = "", search: str = "") -> dict:
                 "customer": r.get("customer") or "",
                 "customer_name": r.get("customer_name") or r.get("customer") or "",
                 "customer_email": email_by_cust.get(r.get("customer") or "", ""),
+                "customer_phone": phone_by_cust.get(r.get("customer") or "", ""),
                 "transaction_date": str(r.get("transaction_date") or "")[:10],
                 "valid_till": str(r.get("valid_till") or "")[:10],
                 "grand_total": grand_total_val,
@@ -700,6 +703,7 @@ def convert_quotation_to_delivery_note(
     quotation: str,
     fecha_vencimiento: str = "",
     customer_email: str = "",
+    customer_phone: str = "",
     warehouse: str = "",
 ) -> dict:
     """Convierte una Cotización aprobada por el cliente en Nota de Entrega real (ahí sí descuenta inventario)."""
@@ -765,6 +769,7 @@ def convert_quotation_to_delivery_note(
         apply_auto_discount=int(meta.get("apply_auto_discount") if meta.get("apply_auto_discount") is not None else 1),
         fecha_vencimiento=due_date,
         customer_email=customer_email or "",
+        customer_phone=customer_phone or "",
         seller_user=meta.get("seller_user") or "",
         co_seller_user=meta.get("co_seller_user") or "",
         primary_seller_pct=meta.get("primary_seller_pct") if meta.get("primary_seller_pct") is not None else 50.0,

@@ -171,6 +171,94 @@ class SellerPosServiceTests(unittest.TestCase):
             api_text = (root / "cima_ve" / "api" / api_file).read_text(encoding="utf-8")
             self.assertIn('frappe.only_for("System Manager")', api_text, api_file)
 
+        # Phone / WhatsApp capture in POS customer creation and checkout
+        self.assertIn("cima-customer-phone", js_text)
+        self.assertIn('fieldname: "mobile_no"', js_text)
+        self.assertIn("customer_phone", js_text)
+        self.assertIn("mobile_no", seller_pos_py)
+        self.assertIn("customer_phone", dn_py)
+
+    def test_quick_create_customer_normalizes_and_saves_whatsapp_phone(self) -> None:
+        import sys
+        import types
+        from unittest.mock import patch
+        from cima_ve.api import seller_pos
+
+        inserted_docs = []
+
+        class FakeDoc:
+            def __init__(self, data):
+                self.data = dict(data)
+                for k, v in data.items():
+                    setattr(self, k, v)
+                self.name = f"{data.get('doctype')}-001"
+
+            def insert(self, ignore_permissions=False):
+                inserted_docs.append(self)
+                return self
+
+            def db_set(self, field, value, update_modified=False):
+                setattr(self, field, value)
+
+        class FakeThrow(Exception):
+            pass
+
+        fake_frappe = types.ModuleType("frappe")
+        fake_frappe.throw = lambda msg, *a, **kw: (_ for _ in ()).throw(FakeThrow(msg))
+        fake_frappe.get_doc = lambda data: FakeDoc(data)
+
+        with patch.dict(sys.modules, {"frappe": fake_frappe}):
+            with self.assertRaises(FakeThrow):
+                seller_pos.quick_create_customer(
+                    customer_name="Cliente Sin Telefono",
+                    rif_cedula="V-12345678",
+                    email="cliente@example.com",
+                    mobile_no="",
+                )
+
+            with self.assertRaises(FakeThrow):
+                seller_pos.quick_create_customer(
+                    customer_name="Cliente Tel Corto",
+                    rif_cedula="V-12345678",
+                    email="cliente@example.com",
+                    mobile_no="0414",
+                )
+
+            res = seller_pos.quick_create_customer(
+                customer_name="Juan Perez",
+                rif_cedula="v-18765432",
+                email="JUAN@Example.com",
+                mobile_no="0414-123-4567",
+            )
+            self.assertEqual(res["mobile_no"], "+584141234567")
+            self.assertEqual(res["email_id"], "juan@example.com")
+            self.assertEqual(len(inserted_docs), 2)
+            cust_doc, contact_doc = inserted_docs[0], inserted_docs[1]
+            self.assertEqual(cust_doc.mobile_no, "+584141234567")
+            self.assertEqual(contact_doc.phone_nos, [{"phone": "+584141234567", "is_primary_mobile_no": 1}])
+
+    def test_search_customers_falls_back_to_contact_phone(self) -> None:
+        import sys
+        import types
+        from unittest.mock import patch
+        from cima_ve.api import seller_pos
+
+        fake_frappe = types.ModuleType("frappe")
+        fake_frappe.get_all = lambda doctype, **kwargs: [
+            {"name": "C1", "customer_name": "Con Tel", "tax_id": "V-1", "ve_rif_cedula": "V-1", "email_id": "a@a.com", "mobile_no": "+584121112233"},
+            {"name": "C2", "customer_name": "Desde Contacto", "tax_id": "V-2", "ve_rif_cedula": "V-2", "email_id": "b@b.com", "mobile_no": ""},
+        ]
+        fake_frappe.db = types.SimpleNamespace(
+            sql=lambda query, params=None, as_dict=False: [
+                {"customer": "C2", "phone": "+584249998877"}
+            ]
+        )
+
+        with patch.dict(sys.modules, {"frappe": fake_frappe}):
+            rows = seller_pos.search_customers("")
+            self.assertEqual(rows[0]["mobile_no"], "+584121112233")
+            self.assertEqual(rows[1]["mobile_no"], "+584249998877")
+
 
 if __name__ == "__main__":
     unittest.main()

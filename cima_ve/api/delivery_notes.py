@@ -971,6 +971,7 @@ def create_quick_delivery_note(
     commission_option: str = "",
     fecha_vencimiento: str = "",
     customer_email: str = "",
+    customer_phone: str = "",
     seller_user: str = "",
     co_seller_user: str = "",
     primary_seller_pct: float | str = 50.0,
@@ -1013,8 +1014,19 @@ def create_quick_delivery_note(
     except ValueError as exc:
         frappe.throw(str(exc))
 
+    import re
+    from cima_ve.services.credit_reminders_service import normalize_whatsapp_phone
+
     resolved_email = _resolve_customer_email(customer, customer_email)
-    resolved_phone = _resolve_customer_phone(customer)
+    raw_phone_override = (customer_phone or "").strip()
+    if raw_phone_override:
+        norm_override = normalize_whatsapp_phone(raw_phone_override)
+        if len(re.sub(r"\D+", "", norm_override)) < 10:
+            frappe.throw("El teléfono WhatsApp del cliente no es válido (ej: 04141234567 o +584141234567).")
+        resolved_phone = norm_override
+    else:
+        resolved_phone = normalize_whatsapp_phone(_resolve_customer_phone(customer))
+
     if not resolved_email or "@" not in resolved_email or "." not in resolved_email.split("@")[-1]:
         frappe.throw("El correo electrónico del cliente es obligatorio para emitir la Nota de Entrega.")
 
@@ -1023,6 +1035,14 @@ def create_quick_delivery_note(
         if not existing_cust_email:
             try:
                 frappe.db.set_value("Customer", customer, "email_id", resolved_email, update_modified=False)
+            except Exception:
+                pass
+
+    if resolved_phone:
+        existing_cust_phone = (frappe.db.get_value("Customer", customer, "mobile_no") or "").strip()
+        if not existing_cust_phone:
+            try:
+                frappe.db.set_value("Customer", customer, "mobile_no", resolved_phone, update_modified=False)
             except Exception:
                 pass
 
@@ -1321,6 +1341,8 @@ def create_quick_delivery_note(
         "status": doc.status,
         "ve_ne_estado": getattr(doc, "ve_ne_estado", None) or "Pendiente",
         "fecha_vencimiento": getattr(doc, "ve_ne_fecha_vencimiento", None) or validated_due_date,
+        "customer_email": resolved_email,
+        "customer_phone": resolved_phone,
         "currency": doc.currency,
         "net_total": float(doc.net_total or 0),
         "grand_total": float(doc.grand_total or 0),

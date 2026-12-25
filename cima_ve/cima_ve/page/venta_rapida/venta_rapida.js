@@ -211,7 +211,9 @@ class CimaSellerPortal {
 							</div>
 							<div class="cima-search-row" style="margin-top:-4px;margin-bottom:8px;">
 								<input type="email" id="cima-customer-email" class="form-control input-sm"
-									placeholder="Correo electrónico del cliente (obligatorio para Nota de Entrega)" required />
+									placeholder="Correo electrónico del cliente (obligatorio)" required />
+								<input type="tel" id="cima-customer-phone" class="form-control input-sm"
+									placeholder="Teléfono WhatsApp (ej. 04141234567 — obligatorio)" required />
 							</div>
 
 							<div class="cima-search-row">
@@ -553,8 +555,11 @@ class CimaSellerPortal {
 
 		root.on("change", "#cima-customer-select", (e) => {
 			this.state.selectedCustomer = $(e.target).val() || null;
-			const optEmail = $(e.target).find("option:selected").attr("data-email") || "";
+			const opt = $(e.target).find("option:selected");
+			const optEmail = opt.attr("data-email") || "";
+			const optPhone = opt.attr("data-phone") || "";
 			this.wrapper.find("#cima-customer-email").val(optEmail);
+			this.wrapper.find("#cima-customer-phone").val(optPhone);
 			this.renderCart();
 			this.refreshCartPricing();
 			if (this.state.isPreventaVip) {
@@ -1322,16 +1327,22 @@ class CimaSellerPortal {
 						.map((c) => {
 							const rif = c.ve_rif_cedula || c.tax_id || "Sin RIF";
 							const em = c.email_id || "";
-							return `<option value="${frappe.utils.escape_html(c.name)}" data-email="${frappe.utils.escape_html(em)}">${frappe.utils.escape_html(c.customer_name)} (${frappe.utils.escape_html(rif)})</option>`;
+							const ph = c.mobile_no || "";
+							return `<option value="${frappe.utils.escape_html(c.name)}" data-email="${frappe.utils.escape_html(em)}" data-phone="${frappe.utils.escape_html(ph)}">${frappe.utils.escape_html(c.customer_name)} (${frappe.utils.escape_html(rif)})</option>`;
 						})
 						.join("");
 				const select = this.wrapper.find("#cima-customer-select");
 				select.html(options);
 				if (this.state.selectedCustomer) {
 					select.val(this.state.selectedCustomer);
-					const optEmail = select.find("option:selected").attr("data-email") || "";
+					const selectedOpt = select.find("option:selected");
+					const optEmail = selectedOpt.attr("data-email") || "";
+					const optPhone = selectedOpt.attr("data-phone") || "";
 					if (optEmail && !this.wrapper.find("#cima-customer-email").val()) {
 						this.wrapper.find("#cima-customer-email").val(optEmail);
+					}
+					if (optPhone && !this.wrapper.find("#cima-customer-phone").val()) {
+						this.wrapper.find("#cima-customer-phone").val(optPhone);
 					}
 				}
 			},
@@ -1839,6 +1850,13 @@ class CimaSellerPortal {
 				{ label: "Cédula o RIF", fieldname: "rif_cedula", fieldtype: "Data", reqd: 1, description: "Ej: V-12345678 o J-12345678-9" },
 				{ label: "Correo Electrónico", fieldname: "email", fieldtype: "Data", reqd: 1, description: "Obligatorio para enviar la Nota de Entrega" },
 				{
+					label: "Teléfono WhatsApp",
+					fieldname: "mobile_no",
+					fieldtype: "Data",
+					reqd: 1,
+					description: "Obligatorio para enviar Nota de Entrega y recordatorios (Ej: 04141234567 o +584141234567)",
+				},
+				{
 					label: "Tipo de Contribuyente",
 					fieldname: "taxpayer_type",
 					fieldtype: "Select",
@@ -1848,6 +1866,11 @@ class CimaSellerPortal {
 			],
 			primary_action_label: "Guardar Cliente",
 			primary_action: (values) => {
+				const rawPhone = String(values.mobile_no || "").trim();
+				if (rawPhone.replace(/\D+/g, "").length < 10) {
+					frappe.msgprint("Ingresa un número de WhatsApp válido (ej: 04141234567 o +584141234567).");
+					return;
+				}
 				frappe.call({
 					method: "cima_ve.api.seller_pos.quick_create_customer",
 					args: values,
@@ -1855,6 +1878,7 @@ class CimaSellerPortal {
 						if (r.message) {
 							this.state.selectedCustomer = r.message.name;
 							this.wrapper.find("#cima-customer-email").val(r.message.email_id || values.email || "");
+							this.wrapper.find("#cima-customer-phone").val(r.message.mobile_no || values.mobile_no || "");
 							this.loadCustomers("");
 							this.renderCart();
 							if (this.state.isPreventaVip) {
@@ -1879,6 +1903,19 @@ class CimaSellerPortal {
 		if (!customerEmail || !customerEmail.includes("@")) {
 			frappe.msgprint("El correo electrónico del cliente es obligatorio para emitir la Nota de Entrega.");
 			this.wrapper.find("#cima-customer-email").focus();
+			return;
+		}
+		const customerPhone = (this.wrapper.find("#cima-customer-phone").val() || "").trim();
+		const isInternalCustomer = String(this.state.selectedCustomer || "").toLowerCase().includes("consumo interno");
+		const phoneDigits = customerPhone.replace(/\D+/g, "");
+		if (!isInternalCustomer && phoneDigits.length < 10) {
+			frappe.msgprint("El teléfono WhatsApp del cliente es obligatorio (ej. 04141234567) para enviar la Nota de Entrega y recordatorios de vencimiento.");
+			this.wrapper.find("#cima-customer-phone").focus();
+			return;
+		}
+		if (customerPhone && phoneDigits.length < 10) {
+			frappe.msgprint("Ingresa un número de teléfono WhatsApp válido (ej. 04141234567 o +584141234567).");
+			this.wrapper.find("#cima-customer-phone").focus();
 			return;
 		}
 		const dueDate = (this.state.dueDate || this.wrapper.find("#cima-due-date").val() || "").trim();
@@ -1918,6 +1955,7 @@ class CimaSellerPortal {
 		const submitArgs = {
 			customer: this.state.selectedCustomer,
 			customer_email: customerEmail,
+			customer_phone: customerPhone,
 			items: JSON.stringify(this.state.cart),
 			price_list: this.state.priceList,
 			warehouse: this.state.warehouse,
@@ -2432,12 +2470,25 @@ class CimaSellerPortal {
 					default: q.customer_email || "",
 					description: "Obligatorio para emitir y enviar la Nota de Entrega.",
 				},
+				{
+					label: "Teléfono WhatsApp del cliente",
+					fieldname: "customer_phone",
+					fieldtype: "Data",
+					reqd: 1,
+					default: q.customer_phone || "",
+					description: "Obligatorio para enviar la Nota de Entrega y recordatorios de vencimiento (Ej: 04141234567).",
+				},
 			],
 			primary_action_label: "Emitir Nota de Entrega",
 			primary_action: (values) => {
 				const email = (values.customer_email || "").trim();
 				if (!email || !email.includes("@")) {
 					frappe.msgprint("Ingresa un correo electrónico válido para el cliente.");
+					return;
+				}
+				const phone = (values.customer_phone || "").trim();
+				if (phone.replace(/\D+/g, "").length < 10) {
+					frappe.msgprint("Ingresa un teléfono WhatsApp válido para el cliente (ej. 04141234567).");
 					return;
 				}
 				d.hide();
@@ -2447,6 +2498,7 @@ class CimaSellerPortal {
 						quotation: q.name,
 						fecha_vencimiento: values.fecha_vencimiento,
 						customer_email: email,
+						customer_phone: phone,
 					},
 					freeze: true,
 					freeze_message: "Convirtiendo cotización a Nota de Entrega...",
