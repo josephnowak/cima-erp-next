@@ -538,6 +538,34 @@ class QuotationFrontendWiringTests(unittest.TestCase):
         ):
             self.assertIn(token, js, f"Missing expected quotation/discount token in venta_rapida.js: {token}")
 
+    def test_custom_price_freezes_parent_ignore_pricing_rule(self):
+        from cima_ve.api.quotations import create_quick_quotation
+
+        created_docs = {}
+        fake_frappe, fake_utils = QuotationApiTests()._make_fake_frappe(created_docs)
+
+        with patch.dict(sys.modules, {"frappe": fake_frappe, "frappe.utils": fake_utils}), \
+             patch("cima_ve.api.seller_pos._resolve_company_and_currency", return_value=("Cima", "USD")), \
+             patch("cima_ve.api.seller_pos._resolve_effective_seller", return_value=("valeria0205sz@gmail.com", "Daniela", "")), \
+             patch("cima_ve.api.delivery_notes._get_auto_discount_config", return_value=(False, [])), \
+             patch("cima_ve.api.delivery_notes._get_exchange_rate_snapshot", return_value={"adjusted_rate": 1100.0, "bcv_rate": 950.0}):
+
+            q = create_quick_quotation(
+                customer="Anyelis colmenares",
+                items=[{"item_code": "JUG-ALAS1", "qty": 2, "rate": 25.0, "is_custom_price": True}],
+                price_list="Promo Diciembre 50% (Cashea)",
+                apply_auto_discount=0,
+            )
+            doc = created_docs[q["quotation"]]
+            self.assertEqual(doc.ignore_pricing_rule, 1)
+            self.assertEqual(doc.items[0].rate, 25.0)
+            self.assertEqual(doc.items[0].discount_percentage, 0.0)
+            self.assertEqual(doc.grand_total, 50.0)
+
+        dn_py = (REPO_ROOT / "cima_ve/api/delivery_notes.py").read_text(encoding="utf-8")
+        self.assertIn("doc.ignore_pricing_rule = 1", dn_py)
+        self.assertIn('item_doc.pricing_rules = ""', dn_py)
+
 
 if __name__ == "__main__":
     unittest.main()

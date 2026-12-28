@@ -1139,14 +1139,20 @@ def create_quick_delivery_note(
     doc.run_method("set_missing_values")
 
     if custom_price_map:
+        # ERPNext v16 Delivery Note Item no tiene ignore_pricing_rule; solo existe en el documento padre.
+        # set_missing_values() ya aplicó Pricing Rules a los ítems sin precio personalizado; congelamos
+        # el padre para evitar que doc.insert()/validate() sobrescriba los precios personalizados (ej. PRLE-0001).
+        doc.ignore_pricing_rule = 1
         for item_doc in doc.items:
             if item_doc.item_code in custom_price_map:
                 custom_rate = custom_price_map[item_doc.item_code]
                 orig_rate = float(getattr(item_doc, "price_list_rate", 0) or 0)
                 bd = compute_custom_price_breakdown(orig_rate, custom_rate)
+                if item_doc.meta.has_field("pricing_rules"):
+                    item_doc.pricing_rules = ""
                 item_doc.rate = bd["rate"]
                 item_doc.discount_amount = bd["discount_amount"]
-                item_doc.discount_percentage = bd["discount_percentage"]
+                item_doc.discount_percentage = 0.0
                 if item_doc.meta.has_field("ignore_pricing_rule"):
                     item_doc.ignore_pricing_rule = 1
 
