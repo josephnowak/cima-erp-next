@@ -1931,3 +1931,66 @@ def build_warranty_receipt_html(
   </div>
 </body>
 </html>"""
+
+
+def compute_cashea_payment_split(
+    total_usd: float,
+    initial_usd: float | None = None,
+    initial_pct: float = 40.0,
+) -> dict:
+    """Calcula la división exacta de un pago Cashea: inicial pagada en tienda + saldo financiado por Cashea.
+
+    Garantiza que ambos tramos sumen exactamente el 100% del monto aplicado a la nota para que pase a
+    estado Pagada y libere comisiones, mientras Conciliación Bancaria recibe cada tramo en su cuenta real.
+    """
+    try:
+        total = round(float(total_usd), 2)
+    except (TypeError, ValueError):
+        raise ValueError("El monto total de la venta Cashea debe ser un número válido.")
+    if total <= 0.0:
+        raise ValueError("El monto total de la venta Cashea debe ser mayor a 0.")
+
+    if initial_usd is not None and str(initial_usd).strip() != "":
+        try:
+            init_amt = round(float(initial_usd), 2)
+        except (TypeError, ValueError):
+            raise ValueError("El monto de la inicial Cashea debe ser un número válido.")
+    else:
+        try:
+            pct = float(initial_pct)
+        except (TypeError, ValueError):
+            pct = 40.0
+        if pct <= 0.0 or pct >= 100.0:
+            raise ValueError("El porcentaje inicial de Cashea debe estar entre 1% y 99%.")
+        init_amt = round(total * (pct / 100.0), 2)
+
+    if init_amt <= 0.0:
+        raise ValueError("El monto de la inicial pagada en tienda debe ser mayor a 0.")
+    if init_amt >= total - 0.009:
+        raise ValueError(
+            "La inicial debe ser menor al total de la factura para dividir el pago con Cashea. "
+            "Si el cliente pagó el 100% en tienda, registra el pago directamente en ese método."
+        )
+
+    financed = round(total - init_amt, 2)
+    pct_actual = round((init_amt / total) * 100.0, 2)
+    return {
+        "total_usd": total,
+        "initial_usd": init_amt,
+        "financed_usd": financed,
+        "initial_pct": pct_actual,
+        "financed_pct": round(100.0 - pct_actual, 2),
+    }
+
+
+def build_cashea_financed_reference(initial_reference: str = "", cashea_reference: str = "") -> str:
+    """Construye la referencia para el tramo financiado por Cashea evitando colisión con la referencia bancaria inicial."""
+    explicit = str(cashea_reference or "").strip()
+    if explicit:
+        return explicit[:80]
+    base = str(initial_reference or "").strip()
+    if base:
+        if base.upper().endswith("-CASHEA"):
+            return base[:80]
+        return f"{base}-CASHEA"[:80]
+    return "CASHEA-FINANCIADO"

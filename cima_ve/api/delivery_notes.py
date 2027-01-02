@@ -12,10 +12,12 @@ from cima_ve.services.delivery_note_service import (
     DEFAULT_WHATSAPP_PAYMENTS_CHAT_ID,
     allocate_client_payment_fifo,
     append_payment_history,
+    build_cashea_financed_reference,
     build_client_delivery_note_email_html,
     build_delivery_note_document_html,
     build_delivery_note_notification_payload,
     build_payment_registered_whatsapp_payload,
+    compute_cashea_payment_split,
     compute_delivery_note_discounts,
     compute_delivery_note_settlement_totals,
     compute_historical_bs_payment,
@@ -3474,6 +3476,170 @@ def register_client_payment(
         "allocations": plan["allocations"],
         "results": results,
         "whatsapp_notification": whatsapp_notif,
+    }
+
+
+@whitelist()
+def register_cashea_split_payment(
+    customer: str,
+    total_amount: float | str,
+    initial_amount: float | str | None = None,
+    initial_pct: float | str = 40.0,
+    initial_method: str = "Pago Móvil",
+    initial_destination_bank: str = "",
+    apply_iva: int | bool = 0,
+    apply_igtf: int | bool = 0,
+    reference: str = "",
+    cashea_reference: str = "",
+    screenshot_url: str = "",
+    cashea_screenshot_url: str = "",
+    seller: str = "",
+    sender_bank: str = "",
+    receipt_date: str = "",
+    amount_original: float | str | None = None,
+    currency_original: str = "",
+    ai_extracted: int | bool = 0,
+    seller_verified: int | bool = 0,
+) -> dict:
+    """Registra una venta con Cashea dividida en 2 asientos/recibos en un solo paso:
+    1) Inicial pagada en tienda (ej. 40% en Pago Móvil / Punto de Venta / Efectivo -> cuenta real)
+    2) Saldo financiado por Cashea (ej. 60% -> método y cuenta 'Cashea')
+    Así la Nota de Entrega queda Pagada al 100% (liberando comisiones) y Conciliación Bancaria
+    separa exactamente lo recibido en banco/caja vs. lo liquidado por Cashea.
+    """
+    import frappe
+
+    current_user = frappe.session.user
+    if not current_user or current_user == "Guest":
+        frappe.throw("Debes iniciar sesión para registrar pagos.", frappe.PermissionError)
+
+    clean_customer = (customer or "").strip()
+    if not clean_customer:
+        frappe.throw("Debes seleccionar un cliente.")
+
+    clean_initial_method = (initial_method or "").strip() or "Pago Móvil"
+    clean_proof = (screenshot_url or "").strip()
+    clean_cashea_proof = (cashea_screenshot_url or "").strip() or clean_proof
+    if not clean_cashea_proof:
+        frappe.throw(
+            "Debes adjuntar el capture o comprobante del pago/orden Cashea antes de registrar."
+        )
+
+    # Si el vendedor eligió Cashea como método de la inicial, registrar un solo pago Cashea por el 100%
+    if "cashea" in clean_initial_method.lower():
+        single = register_client_payment(
+            customer=clean_customer,
+            payment_method="Cashea",
+            paid_amount=total_amount,
+            apply_iva=apply_iva,
+            apply_igtf=apply_igtf,
+            reference=cashea_reference or reference,
+            screenshot_url=clean_cashea_proof,
+            seller=seller,
+            destination_bank="Cashea",
+            sender_bank=sender_bank or "Cashea",
+            receipt_date=receipt_date,
+            amount_original=amount_original,
+            currency_original=currency_original or "USD",
+            ai_extracted=ai_extracted,
+            seller_verified=seller_verified,
+        )
+        return {
+            **single,
+            "split": False,
+            "payment_receipts": [single["payment_receipt"]] if single.get("payment_receipt") else [],
+        }
+
+    try:
+        split = compute_cashea_payment_split(
+            total_usd=float(total_amount),
+            initial_usd=float(initial_amount) if initial_amount not in (None, "") else None,
+            initial_pct=float(initial_pct or 40.0),
+        )
+    except (TypeError, ValueError) as exc:
+        frappe.throw(str(exc))
+
+    initial_is_cash = is_cash_payment_method(clean_initial_method)
+    if not initial_is_cash and not clean_proof:
+        frappe.throw("Debes adjuntar el comprobante de pago de la inicial antes de registrar.")
+
+    # Validar antes de aplicar que el saldo pendiente del cliente cubre el total solicitado
+    roles = set(frappe.get_roles(current_user) or [])
+    is_admin = current_user == "Administrator" or "System Manager" in roles
+    is_shared_pos = (not is_admin) and ("Cima POS Tablet" in roles)
+    pending_notes = _get_client_pending_notes(clean_customer, seller if (is_admin or is_shared_pos) else "")
+    try:
+        allocate_client_payment_fifo(pending_notes, split["total_usd"])
+    except ValueError as exc:
+        frappe.throw(str(exc))
+
+    # Tramo 1: Inicial pagada en tienda (cuenta real para Conciliación Bancaria)
+    res_initial = register_client_payment(
+        customer=clean_customer,
+        payment_method=clean_initial_method,
+        paid_amount=split["initial_usd"],
+        apply_iva=apply_iva,
+        apply_igtf=apply_igtf,
+        reference="" if initial_is_cash else (reference or "").strip(),
+        screenshot_url=clean_proof,
+        seller=seller,
+        destination_bank=(initial_destination_bank or "").strip(),
+        sender_bank="" if initial_is_cash else (sender_bank or "").strip(),
+        receipt_date=receipt_date,
+        amount_original=amount_original if amount_original not in (None, "") else split["initial_usd"],
+        currency_original=currency_original,
+        ai_extracted=ai_extracted,
+        seller_verified=seller_verified,
+    )
+
+    # Tramo 2: Saldo financiado por Cashea (cuenta 'Cashea', liquida el 100% de la nota)
+    cashea_ref = build_cashea_financed_reference(
+        initial_reference=reference,
+        cashea_reference=cashea_reference,
+    )
+    res_cashea = register_client_payment(
+        customer=clean_customer,
+        payment_method="Cashea",
+        paid_amount=split["financed_usd"],
+        apply_iva=0,
+        apply_igtf=0,
+        reference=cashea_ref,
+        screenshot_url=clean_cashea_proof,
+        seller=seller,
+        destination_bank="Cashea",
+        sender_bank="Cashea (Financiado)",
+        receipt_date=receipt_date,
+        amount_original=split["financed_usd"],
+        currency_original="USD",
+        ai_extracted=0,
+        seller_verified=1,
+    )
+
+    receipts = [r for r in (res_initial.get("payment_receipt"), res_cashea.get("payment_receipt")) if r]
+    dn_seen: list[str] = []
+    merged_allocs: list[dict] = []
+    for alloc in (res_initial.get("allocations") or []) + (res_cashea.get("allocations") or []):
+        dn_key = alloc.get("delivery_note")
+        if dn_key and dn_key not in dn_seen:
+            dn_seen.append(dn_key)
+            merged_allocs.append(alloc)
+
+    return {
+        "ok": True,
+        "split": True,
+        "customer": clean_customer,
+        "payment_amount": split["total_usd"],
+        "initial_amount": split["initial_usd"],
+        "financed_amount": split["financed_usd"],
+        "initial_pct": split["initial_pct"],
+        "initial_method": clean_initial_method,
+        "payment_receipt": ", ".join(receipts),
+        "payment_receipts": receipts,
+        "total_pending_before": res_initial.get("total_pending_before"),
+        "total_pending_after": res_cashea.get("total_pending_after"),
+        "allocations": merged_allocs,
+        "initial_payment": res_initial,
+        "cashea_payment": res_cashea,
     }
 
 

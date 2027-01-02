@@ -682,6 +682,15 @@ class CimaNotasEntrega {
 			const lower = String(method || "").trim().toLowerCase();
 			return lower.includes("efectivo") || /\bcash\b/.test(lower);
 		};
+		const isCasheaMethod = (method) => String(method || "").trim().toLowerCase().includes("cashea");
+		const casheaInitialMethods = methods.filter((m) => !isCasheaMethod(m));
+		if (!casheaInitialMethods.length) {
+			casheaInitialMethods.push("Pago Móvil", "Punto de Venta", "Efectivo USD", "Efectivo Bs");
+		}
+		const defaultCasheaInitialMethod =
+			casheaInitialMethods.find((m) => m.toLowerCase().includes("móvil") || m.toLowerCase().includes("movil")) ||
+			casheaInitialMethods[0];
+		let casheaInitManual = false;
 
 		const d = new frappe.ui.Dialog({
 			title: `Registrar Pago Cliente — ${client.customer_name || client.customer}`,
@@ -701,11 +710,12 @@ class CimaNotasEntrega {
 					reqd: 1,
 				},
 				{
-					label: "Monto pagado por el cliente ($)",
+					label: "Monto total a aplicar ($)",
 					fieldname: "paid_amount",
 					fieldtype: "Float",
 					reqd: 1,
 					default: totalPending,
+					description: "Para ventas Cashea deja el 100% del total de la factura; abajo se divide Inicial + Financiado Cashea.",
 				},
 				{
 					fieldtype: "Column Break",
@@ -722,6 +732,57 @@ class CimaNotasEntrega {
 					fieldname: "apply_igtf",
 					fieldtype: "Check",
 					default: 0,
+				},
+				{
+					fieldtype: "Section Break",
+					fieldname: "sb_cashea_split",
+					label: "Pago Dividido Cashea (Inicial en Tienda + Saldo Financiado)",
+					hidden: 1,
+				},
+				{
+					fieldtype: "HTML",
+					fieldname: "cashea_split_banner",
+					options: `
+						<div style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:9px 12px;margin-bottom:8px;color:#312e81;font-size:12px;">
+							<div><strong>💡 Estándar Cashea (Conciliación + Comisiones):</strong> Deja arriba el <strong>100% del total de la venta</strong>. Aquí registra la <strong>inicial pagada en tienda</strong> (ej. 40% por Pago Móvil/Punto/Efectivo) y el sistema registrará automáticamente el resto en cuenta <strong>Cashea</strong> para que la nota quede <strong>Pagada</strong> al instante.</div>
+							<div style="margin-top:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+								<span>Porcentaje inicial rápido:</span>
+								<button type="button" class="btn btn-xs btn-default ne-cashea-pct" data-pct="40">40%</button>
+								<button type="button" class="btn btn-xs btn-default ne-cashea-pct" data-pct="50">50%</button>
+								<button type="button" class="btn btn-xs btn-default ne-cashea-pct" data-pct="60">60%</button>
+							</div>
+						</div>
+					`,
+				},
+				{
+					label: "Dividir automáticamente: Inicial en tienda + Resto financiado por Cashea",
+					fieldname: "cashea_split_enabled",
+					fieldtype: "Check",
+					default: 1,
+				},
+				{
+					label: "Método real de la inicial (en tienda)",
+					fieldname: "cashea_initial_method",
+					fieldtype: "Select",
+					options: casheaInitialMethods.join("\n"),
+					default: defaultCasheaInitialMethod,
+				},
+				{
+					fieldtype: "Column Break",
+					fieldname: "cb_cashea_1",
+				},
+				{
+					label: "Monto inicial pagado en tienda ($)",
+					fieldname: "cashea_initial_amount",
+					fieldtype: "Float",
+					default: Number((totalPending * 0.4).toFixed(2)),
+					description: "Ej. 40% inicial que el cliente pagó hoy en tienda.",
+				},
+				{
+					label: "Referencia Orden Cashea (opcional)",
+					fieldname: "cashea_order_reference",
+					fieldtype: "Data",
+					description: "Si lo dejas vacío se usará '<Ref. inicial>-CASHEA'.",
 				},
 				{
 					fieldtype: "Section Break",
@@ -819,12 +880,39 @@ class CimaNotasEntrega {
 					frappe.msgprint("Ingresa un monto válido mayor que 0.");
 					return;
 				}
-				const isCash = isCashMethod(values.payment_method);
+				const casheaMode = isCasheaMethod(values.payment_method);
+				const casheaSplit = casheaMode && Boolean(values.cashea_split_enabled);
+				const effectiveMethod = casheaSplit
+					? String(values.cashea_initial_method || defaultCasheaInitialMethod).trim()
+					: String(values.payment_method || "").trim();
+				const isCash = isCashMethod(effectiveMethod);
+				const requireCapture = casheaMode || !isCash;
+
+				let casheaInitAmt = 0;
+				if (casheaSplit) {
+					casheaInitAmt = Number(values.cashea_initial_amount);
+					if (isNaN(casheaInitAmt) || casheaInitAmt <= 0) {
+						frappe.msgprint("Ingresa el monto inicial pagado en tienda ($) mayor que 0.");
+						return;
+					}
+					if (casheaInitAmt >= payAmt - 0.009) {
+						frappe.msgprint(
+							"El monto inicial debe ser menor al total de la factura para dividir con Cashea. " +
+								"Si el cliente pagó el 100% en tienda, selecciona ese método directamente."
+						);
+						return;
+					}
+				}
+
 				let screenshotUrl = "";
 				const fileInput = d.$wrapper.find("#ne-payment-screenshot")[0];
 				const file = (fileInput && fileInput.files && fileInput.files[0]) || cachedFile;
-				if (!isCash && !file) {
-					frappe.msgprint("Debes adjuntar la foto o captura del comprobante de pago antes de registrar este pago.");
+				if (requireCapture && !file) {
+					frappe.msgprint(
+						casheaSplit
+							? "Debes adjuntar el comprobante de pago / orden Cashea antes de registrar."
+							: "Debes adjuntar la foto o captura del comprobante de pago antes de registrar este pago."
+					);
 					return;
 				}
 				const destBank = String(values.destination_bank || "").trim();
@@ -838,7 +926,7 @@ class CimaNotasEntrega {
 					return;
 				}
 				const verified = d.$wrapper.find("#ne-seller-verified").is(":checked");
-				if (!isCash && !verified) {
+				if (requireCapture && !verified) {
 					frappe.msgprint("Debes marcar la casilla de confirmación de seguridad verificando que banco, fecha, referencia y monto coinciden con el capture.");
 					d.$wrapper.find("#ne-verify-box").css("border-color", "#dc2626");
 					return;
@@ -866,6 +954,46 @@ class CimaNotasEntrega {
 						frappe.msgprint(`Error al subir la captura.${detail ? ` (${frappe.utils.escape_html(String(detail))})` : ""}`);
 						return;
 					}
+				}
+				if (casheaSplit) {
+					frappe.call({
+						method: "cima_ve.api.delivery_notes.register_cashea_split_payment",
+						args: {
+							customer: client.customer,
+							total_amount: payAmt,
+							initial_amount: casheaInitAmt,
+							initial_method: effectiveMethod,
+							initial_destination_bank: destBank || this.suggestDestinationBank(effectiveMethod),
+							apply_iva: values.apply_iva ? 1 : 0,
+							apply_igtf: values.apply_igtf ? 1 : 0,
+							reference: isCash ? "" : cleanRef,
+							cashea_reference: String(values.cashea_order_reference || "").trim(),
+							screenshot_url: screenshotUrl,
+							cashea_screenshot_url: screenshotUrl,
+							seller,
+							sender_bank: isCash ? "" : String(values.sender_bank || "").trim(),
+							receipt_date: values.receipt_date || todayIso,
+							amount_original: values.amount_original || "",
+							currency_original: values.currency_original || ((methodCurrencies[effectiveMethod] || "USD") === "Bs" ? "VES" : "USD"),
+							ai_extracted: aiExtracted ? 1 : 0,
+							seller_verified: verified ? 1 : 0,
+						},
+						freeze: true,
+						freeze_message: "Registrando inicial en tienda + saldo financiado Cashea...",
+						callback: (r) => {
+							if (r.message && r.message.ok) {
+								d.hide();
+								const cnt = (r.message.allocations || []).length;
+								const recTag = r.message.payment_receipt ? ` · Recibos: ${r.message.payment_receipt}` : "";
+								frappe.show_alert({
+									message: `Pago Cashea dividido ($${Number(r.message.initial_amount).toFixed(2)} ${effectiveMethod} + $${Number(r.message.financed_amount).toFixed(2)} Cashea) aplicado a ${cnt} nota(s)${recTag}.`,
+									indicator: "green",
+								});
+								this.loadNotes();
+							}
+						},
+					});
+					return;
 				}
 				frappe.call({
 					method: "cima_ve.api.delivery_notes.register_client_payment",
@@ -967,10 +1095,28 @@ class CimaNotasEntrega {
 			}
 		};
 
-		const syncAmountOriginal = () => {
-			if (origAmtManualOrAi) return;
+		const isCasheaSplitActive = () =>
+			isCasheaMethod(d.get_value("payment_method")) && Boolean(d.get_value("cashea_split_enabled"));
+
+		const getEffectiveCaptureMethod = () =>
+			isCasheaSplitActive()
+				? String(d.get_value("cashea_initial_method") || defaultCasheaInitialMethod).trim()
+				: String(d.get_value("payment_method") || "").trim();
+
+		const syncCasheaInitialDefault = (pct = 40) => {
 			const rawPay = parseFloat(d.get_value("paid_amount"));
 			const payAmt = isNaN(rawPay) ? 0 : rawPay;
+			if (payAmt > 0) {
+				d.set_value("cashea_initial_amount", Number((payAmt * (pct / 100)).toFixed(2)));
+			}
+		};
+
+		const syncAmountOriginal = () => {
+			if (origAmtManualOrAi) return;
+			const baseAmt = isCasheaSplitActive()
+				? parseFloat(d.get_value("cashea_initial_amount"))
+				: parseFloat(d.get_value("paid_amount"));
+			const payAmt = isNaN(baseAmt) ? 0 : baseAmt;
 			const curr = d.get_value("currency_original") || "USD";
 			if (curr === "VES" && fxRate > 0) {
 				d.set_value("amount_original", Number((payAmt * fxRate).toFixed(2)));
@@ -981,22 +1127,36 @@ class CimaNotasEntrega {
 
 		const toggleProofFields = () => {
 			const method = d.get_value("payment_method");
-			const cash = isCashMethod(method);
+			const casheaMode = isCasheaMethod(method);
+			const casheaSplit = casheaMode && Boolean(d.get_value("cashea_split_enabled"));
+			d.set_df_property("sb_cashea_split", "hidden", casheaMode ? 0 : 1);
+			d.set_df_property("cashea_initial_method", "hidden", casheaSplit ? 0 : 1);
+			d.set_df_property("cashea_initial_amount", "hidden", casheaSplit ? 0 : 1);
+			d.set_df_property("cashea_order_reference", "hidden", casheaSplit ? 0 : 1);
+
+			const effMethod = getEffectiveCaptureMethod();
+			const cash = isCashMethod(effMethod);
+			const requireCapture = casheaMode || !cash;
 			d.set_df_property("reference", "hidden", cash ? 1 : 0);
 			d.set_df_property("sender_bank", "hidden", cash ? 1 : 0);
 			d.$wrapper.find("#ne-screenshot-group").show();
 			d.$wrapper.find("#ne-screenshot-label").html(
-				cash
-					? `Foto / Captura de Pantalla / Comprobante <span class="text-muted">(Opcional para efectivo)</span>`
-					: `Foto / Captura de Pantalla / Comprobante <span style="color:#dc2626;font-weight:700;">* (Obligatorio — la IA pre-llena los datos)</span>`
+				casheaSplit
+					? `Capture de la Inicial / Orden Cashea <span style="color:#dc2626;font-weight:700;">* (Obligatorio — la IA pre-llena los datos de la inicial)</span>`
+					: requireCapture
+					? `Foto / Captura de Pantalla / Comprobante <span style="color:#dc2626;font-weight:700;">* (Obligatorio — la IA pre-llena los datos)</span>`
+					: `Foto / Captura de Pantalla / Comprobante <span class="text-muted">(Opcional para efectivo)</span>`
 			);
-			d.$wrapper.find("#ne-verify-box").toggle(!cash);
-			const suggested = this.suggestDestinationBank(method);
+			d.$wrapper.find("#ne-verify-box").toggle(requireCapture);
+			const suggested = this.suggestDestinationBank(effMethod);
 			if (suggested) {
 				d.set_value("destination_bank", suggested);
 			}
-			const curr = (methodCurrencies[method] || "USD") === "Bs" ? "VES" : "USD";
+			const curr = (methodCurrencies[effMethod] || "USD") === "Bs" ? "VES" : "USD";
 			d.set_value("currency_original", curr);
+			if (casheaSplit && !casheaInitManual) {
+				syncCasheaInitialDefault(40);
+			}
 			if (!origAmtManualOrAi) syncAmountOriginal();
 		};
 
@@ -1004,6 +1164,8 @@ class CimaNotasEntrega {
 			const rawPay = parseFloat(d.get_value("paid_amount"));
 			const payAmt = isNaN(rawPay) ? 0 : rawPay;
 			const method = d.get_value("payment_method") || "";
+			const casheaMode = isCasheaMethod(method);
+			const casheaSplit = casheaMode && Boolean(d.get_value("cashea_split_enabled"));
 			const curr = methodCurrencies[method] || "USD";
 			let remPay = payAmt;
 			const allocRows = pendingNotes.map((n) => {
@@ -1014,9 +1176,34 @@ class CimaNotasEntrega {
 				return `<tr><td>${frappe.utils.escape_html(n.name)}</td><td>${frappe.utils.escape_html(n.posting_date || "")}</td><td class="text-right">$${rem.toFixed(2)}</td><td class="text-right"><strong>$${alloc.toFixed(2)}</strong></td><td>${statusNext}</td></tr>`;
 			}).join("");
 			const bsInfo = fxRate > 0 ? ` (${this.formatBs(payAmt * fxRate)})` : "";
+
+			let casheaSplitHtml = "";
+			if (casheaSplit) {
+				const initAmt = Math.max(0, Number(d.get_value("cashea_initial_amount") || 0));
+				const finAmt = Math.max(0, Number((payAmt - initAmt).toFixed(2)));
+				const initMethod = getEffectiveCaptureMethod();
+				const initBank = String(d.get_value("destination_bank") || this.suggestDestinationBank(initMethod) || initMethod);
+				const pctTxt = payAmt > 0 ? `${Math.round((initAmt / payAmt) * 100)}%` : "0%";
+				const finPctTxt = payAmt > 0 ? `${Math.max(0, 100 - Math.round((initAmt / payAmt) * 100))}%` : "0%";
+				casheaSplitHtml = `
+					<div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;padding:8px 10px;margin-top:8px;font-size:12px;color:#065f46;">
+						<div style="font-weight:700;margin-bottom:3px;">✅ Conciliación exacta (2 recibos automáticos en 1 clic):</div>
+						<div>1️⃣ <strong>Inicial (${pctTxt}):</strong> $${initAmt.toFixed(2)} → <strong>${frappe.utils.escape_html(initMethod)}</strong> (Cuenta: ${frappe.utils.escape_html(initBank)})</div>
+						<div>2️⃣ <strong>Financiado Cashea (${finPctTxt}):</strong> $${finAmt.toFixed(2)} → <strong>Cashea</strong> (Cuenta: Cashea)</div>
+					</div>
+				`;
+			} else if (casheaMode && payAmt > 0 && payAmt < totalPending - 0.01) {
+				casheaSplitHtml = `
+					<div style="background:#fffbeb;border:1px solid #f59e0b;border-radius:6px;padding:8px 10px;margin-top:8px;font-size:12px;color:#92400e;">
+						<strong>⚠️ Atención Cashea:</strong> Estás aplicando solo <strong>$${payAmt.toFixed(2)}</strong> de <strong>$${totalPending.toFixed(2)}</strong>. Si solo registras la inicial (40%), la nota quedará en <strong>Pago Parcial</strong> y la comisión quedará bloqueada. Activa la división automática arriba o deja el 100% ($${totalPending.toFixed(2)}).
+					</div>
+				`;
+			}
+
 			d.fields_dict.totals_preview.$wrapper.html(`
 				<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;margin-top:6px;">
-					<div><strong>Método:</strong> ${frappe.utils.escape_html(method)} <span class="label label-default">${curr}</span> · <strong>Pago:</strong> $${payAmt.toFixed(2)}${bsInfo}</div>
+					<div><strong>Método:</strong> ${frappe.utils.escape_html(method)} <span class="label label-default">${curr}</span> · <strong>Total aplicado:</strong> $${payAmt.toFixed(2)}${bsInfo}</div>
+					${casheaSplitHtml}
 					<table class="table table-bordered table-condensed table-sm mt-2 mb-0" style="font-size:12px;">
 						<thead><tr><th>Nota (más antigua primero)</th><th>Fecha</th><th class="text-right">Pendiente</th><th class="text-right">Se aplica</th><th>Nuevo estado</th></tr></thead>
 						<tbody>${allocRows}</tbody>
@@ -1027,10 +1214,41 @@ class CimaNotasEntrega {
 
 		d.fields_dict.payment_method.$input.on("change", () => {
 			origAmtManualOrAi = false;
+			casheaInitManual = false;
 			toggleProofFields();
 			updatePreview();
 		});
+		d.fields_dict.cashea_split_enabled.$input.on("change", () => {
+			origAmtManualOrAi = false;
+			toggleProofFields();
+			updatePreview();
+		});
+		d.fields_dict.cashea_initial_method.$input.on("change", () => {
+			origAmtManualOrAi = false;
+			toggleProofFields();
+			updatePreview();
+		});
+		d.fields_dict.cashea_initial_amount.$input.on("input change", () => {
+			casheaInitManual = true;
+			origAmtManualOrAi = false;
+			syncAmountOriginal();
+			updatePreview();
+		});
+		d.fields_dict.destination_bank.$input.on("change", () => {
+			updatePreview();
+		});
+		d.$wrapper.on("click", ".ne-cashea-pct", (e) => {
+			const pct = Number($(e.currentTarget).data("pct") || 40);
+			casheaInitManual = true;
+			origAmtManualOrAi = false;
+			syncCasheaInitialDefault(pct);
+			syncAmountOriginal();
+			updatePreview();
+		});
 		d.fields_dict.paid_amount.$input.on("input change", () => {
+			if (isCasheaSplitActive() && !casheaInitManual) {
+				syncCasheaInitialDefault(40);
+			}
 			syncAmountOriginal();
 			updatePreview();
 		});
